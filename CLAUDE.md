@@ -53,6 +53,8 @@ node scripts/gen-icons.mjs   # 重新生成图标（应用/托盘）
 - **菜单右对齐传 `anchorRight`，不要 `rect.right - MENU_W`**：菜单宽度随标签/提示文字变，
   拿最小宽度反推左边缘，标签一长右缘就偏出几个像素。`MENU_W` 只是最小宽度。
 - **破坏性操作不进按钮行**：删除 / 卸载 / 清除数据一律收进 `···` 菜单（宿主用 `ContextMenu`，插件页用 `PopMenu`）或右键菜单，并走自绘 `ConfirmDialog`（默认焦点在「取消」）。新代码不再用 `window.confirm` 和 `NPopconfirm`。
+- **版本号只在 `package.json`**：页面里用构建期注入的 `__APP_VERSION__`（`electron.vite.config.ts` 里 `define`，类型在 `env.d.ts`）。写过一次硬编码 `v0.6.2`，八个版本没人发现。
+- **改完界面跑 `pnpm snapshots`**，逐张对 `docs/snapshots/` 的基线（口径与限制见 `docs/ui-snapshot.md`）。快照脚本截的是**整个窗口**：插件页是独立 `WebContentsView`，CDP 截图拿不到它们。
 - **AI 对话页的「过程」不能平铺**：推理、工具调用、过程中的碎话都归「过程」块（`answerStart()` 之前的一切），生成中展开、结束后收起成一行摘要；用户手动开合过的记在 `procOverride` 里并优先于默认值。别再把工具卡片直接铺进正文（`docs/ai-architecture.md` §5.1）。
 - **答案的分界是「最后一次工具调用之后」**，不是"最后一段正文"：模型拿到工具结果常先来一句过渡，按最后一段切会把过渡算进答案、把结论前几段藏进折叠区。规则在 `plugins/ai/src/answer.ts`（有单测），别在 `.vue` 里另写一份。
 - **正文渲染只在 `plugins/ai/src/markdown.ts`**：围栏拆段、表格、嵌套列表（含任务列表）、标题/可嵌套引用、图片（只放行 http(s)）、单元格 `<br>`、行内格式都在这；改渲染先加测试用例（`tests/markdown.test.ts`）再改实现。递归（嵌套引用）只能进 `renderBlocks`——它吃**已转义**的文本，再逃一次会把 `&amp;` 变成 `&amp;amp;`。
@@ -156,6 +158,7 @@ node scripts/gen-icons.mjs   # 重新生成图标（应用/托盘）
 | preload 的 `ai.onDelta` 只保留最后一个回调 | 插件 App 在 `onMounted` 注册，脚本/测试抢在前面注册会被覆盖（一个事件都收不到）。冒烟里先等 `.composer textarea` 出现再注册 |
 | AI 密钥别进日志与配置 | 只经 `main/ai/secrets.ts`（safeStorage 密文）；配置只存 `apiKeyRef` + `sk-…a1b2` 掩码，IPC 与审计里一律脱敏 |
 | CDP 截图前先让窗口可见 | 面板失焦会自动收起，`Page.captureScreenshot` 在隐藏窗口上会一直挂着（表现为脚本被 kill）。先起第二个实例触发 `second-instance → showPanel`（或 `Page.bringToFront`），再截图 |
+| 插件页截不进 CDP 截图 | 插件是独立 `WebContentsView`，叠在宿主页面之上，`Page.captureScreenshot` 只拿到宿主那层。要拍合成画面只能截窗口（`GetWindowRect` + `CopyFromScreen`，见 `scripts/ui-snapshot.mjs`）；窗口默认隐藏，得先发一次全局热键 |
 
 ## 6. Git 与迭代流程
 

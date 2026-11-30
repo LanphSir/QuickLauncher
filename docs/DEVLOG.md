@@ -11,6 +11,45 @@
 
 ---
 
+## v0.6.11 — 建立界面快照基线，顺手修掉"关于页版本号停在 v0.6.2"（2026-11-30）
+
+**目标**：`feat/ai` 上积了 v0.6.0–v0.6.10 十一个提交，先把主线合并，再补一份"界面长什么样"的
+基线——之前所有界面对照都靠人肉记忆，改坏了才发现。
+
+### 1. 合并与基线
+
+- `feat/ai` → `main`（`--no-ff`，保留合并点，整条 v0.6 线可以一次 revert），合并前
+  `pnpm typecheck` 0 错、`pnpm test` 347/347；
+- 新增 `docs/ui-snapshot.md` + `docs/snapshots/`（14 张）+ `scripts/ui-snapshot.mjs`
+  （`pnpm snapshots`）。文档不是图册：每屏都写了"为什么是这样"和"不能动的部分"，
+  末尾给了改界面对照清单。
+
+### 2. 截图方案：截窗口，不截页面
+
+插件页是独立的 `WebContentsView`，叠在宿主页面之上，`Page.captureScreenshot` 只能拿到
+宿主那一层——插件内容会缺一块。所以走 `GetWindowRect` + `CopyFromScreen` 截整个窗口：
+外框工具条与插件内容一次拍全。代价是只能 Windows、且要窗口在前台。
+
+脚本用 CDP 驱动点击（选择器稳定），再用 PowerShell 截窗口；开头会逐层复位到主页，
+所以可以反复跑。点击一律带重试——退出插件时窗口换尺寸、插件视图卸载都有几百毫秒延迟，
+一次性 `click()` 会在那几百毫秒里扑空。
+
+### 3. 顺手修掉的真 bug：关于页版本号
+
+`SettingsView.vue` 里写着 `QuickLauncher v0.6.2` 硬编码字符串，从 v0.6.2 到现在一直没改，
+八个版本没人发现——因为只有"截图看一眼"才会注意到。改成构建期注入：
+`electron.vite.config.ts` 读 `package.json` 的 `version` 定义成 `__APP_VERSION__`，
+页面里只用 `__APP_VERSION__`。版本号从此只有一份。
+
+**关键文件**：`scripts/ui-snapshot.mjs`、`docs/ui-snapshot.md`、`docs/snapshots/`、
+`electron.vite.config.ts`、`src/renderer/src/env.d.ts`、`src/renderer/src/components/SettingsView.vue`
+
+**验证**：`pnpm typecheck` 0 错；`pnpm test` 347/347；`pnpm build` 后检查产物里
+`const version2 = "0.6.11"` 已内联；连跑三次 `pnpm snapshots`（含一次从"设置·关于"残留状态
+起步）均能复位并出满 14 张；逐张核对无空白、无错位，关于页显示 v0.6.11。
+
+---
+
 ## v0.6.10 — 再收四笔挂账：正文补齐四种语法、MCP 空转自收、菜单改锚点对齐（2026-11-08）
 
 **目标**：v0.6.9 收尾时又留下四笔"知道没做"——三笔是能力边界，一笔是名不副实的声明。

@@ -203,6 +203,13 @@
   - 说明：`features` 表如今只剩 `inline` 一项，且**只登记真有门禁的形态**；
     老 manifest 若写了 `"ai"` 会被当作未知项告警丢掉，行为与之前完全一致（它本来就不生效）
 
+- [x] v0.6.11 **合并主线 + 界面快照基线**（已交付：`feat/ai` → `main` 的 `--no-ff` 合并；
+  `docs/ui-snapshot.md` + `docs/snapshots/` 14 张 + `pnpm snapshots` 一键重采；
+  关于页版本号改构建期注入）
+  - 验收：✅ `pnpm typecheck` 0；✅ `pnpm test` 347/347；✅ 三次连跑快照脚本（含一次带残留状态
+    起步）均复位成功、14 张齐全；✅ 关于页显示 v0.6.11，产物里 `version2 = "0.6.11"` 已内联
+  - 遗留：截图只覆盖"可见窗口"，下拉/tooltip/系统原生对话框不在图内；脚本限 Windows
+
 ## v0.7+ — 探索项
 
 - 多视图尺寸：插件可申请不同面板尺寸（`appapi.window.setSize`，需权限）

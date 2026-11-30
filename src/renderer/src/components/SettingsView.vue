@@ -16,6 +16,9 @@ const emit = defineEmits<{ back: [] }>()
 const message = useMessage()
 const store = useLauncherStore()
 
+/** 构建期注入，见 env.d.ts */
+const version = __APP_VERSION__
+
 const config = ref<LauncherConfig | null>(null)
 const hotkeyDraft = ref('')
 
@@ -559,7 +562,7 @@ function pluginMenuItems(p: PluginSummary): ContextMenuItem[] {
           <section class="card">
             <h3>关于</h3>
             <p class="hint">
-              QuickLauncher v0.6.2 — 全局快捷键唤起的插件化工具面板。<br />
+              QuickLauncher v{{ version }} — 全局快捷键唤起的插件化工具面板。<br />
               Electron + Vue 3 · 插件进程级隔离 · 自定义插件协议（见 docs/plugin-dev-guide.md）
             </p>
           </section>

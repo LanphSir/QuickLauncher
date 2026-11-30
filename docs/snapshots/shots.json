@@ -1,0 +1,100 @@
+[
+  {
+    "name": "01-home",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\01-home.png",
+    "w": 1128,
+    "h": 788,
+    "note": "主页：已固定 / 全部应用"
+  },
+  {
+    "name": "02-search-app",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\02-search-app.png",
+    "w": 1128,
+    "h": 788,
+    "note": "搜索结果：命中的应用"
+  },
+  {
+    "name": "03-search-inline",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\03-search-inline.png",
+    "w": 1128,
+    "h": 788,
+    "note": "搜索结果：内联结果（输入即得 / 回车复制）"
+  },
+  {
+    "name": "04-apps",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\04-apps.png",
+    "w": 1128,
+    "h": 788,
+    "note": "全部应用：列表 + 过滤 + 从目录/ZIP 安装"
+  },
+  {
+    "name": "05-apps-menu",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\05-apps-menu.png",
+    "w": 1128,
+    "h": 788,
+    "note": "应用行 ··· 菜单（右缘贴按钮）"
+  },
+  {
+    "name": "06-plugin-detail",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\06-plugin-detail.png",
+    "w": 1128,
+    "h": 788,
+    "note": "应用详情：版本 / 来源 / 目录 / 权限 / 数据"
+  },
+  {
+    "name": "07-confirm",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\07-confirm.png",
+    "w": 1128,
+    "h": 788,
+    "note": "清除数据确认：危险操作默认焦点在「取消」"
+  },
+  {
+    "name": "08-settings-hotkeys",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\08-settings-hotkeys.png",
+    "w": 1128,
+    "h": 788,
+    "note": "设置 · 快捷键"
+  },
+  {
+    "name": "09-settings-panel",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\09-settings-panel.png",
+    "w": 1128,
+    "h": 788,
+    "note": "设置 · 面板"
+  },
+  {
+    "name": "10-settings-ai",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\10-settings-ai.png",
+    "w": 1128,
+    "h": 788,
+    "note": "设置 · AI（默认模型 / 模型服务 / AI 工具 / MCP）"
+  },
+  {
+    "name": "11-settings-apps",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\11-settings-apps.png",
+    "w": 1128,
+    "h": 788,
+    "note": "设置 · 应用"
+  },
+  {
+    "name": "12-settings-about",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\12-settings-about.png",
+    "w": 1128,
+    "h": 788,
+    "note": "设置 · 关于"
+  },
+  {
+    "name": "13-calculator",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\13-calculator.png",
+    "w": 1130,
+    "h": 950,
+    "note": "计算器：键位 / 历史 / 复制"
+  },
+  {
+    "name": "14-ai-chat",
+    "file": "G:\\work\\vibecode\\zcode\\project\\docs\\snapshots\\14-ai-chat.png",
+    "w": 1130,
+    "h": 950,
+    "note": "AI 助手：会话列表 + 对话区"
+  }
+]

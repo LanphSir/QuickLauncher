@@ -64,12 +64,14 @@ pnpm dev        # 构建内置插件并启动开发模式
 | `pnpm typecheck` | main/preload/renderer 三端类型检查 |
 | `pnpm test` | 单元测试（校验器、内联归一化、存储分片、视图 LRU） |
 | `pnpm smoke` | CDP 功能冒烟测试（需先另起 `npx electron . --remote-debugging-port=9222`） |
+| `pnpm snapshots` | 界面快照：逐屏截图存 `docs/snapshots/`（同样需先另起上述命令，仅 Windows） |
 | `pnpm dist` | 打包 Windows 安装包 → `release/<version>/` |
 | `pnpm icons` | 重新生成应用/托盘图标 |
 
 ## 文档
 
 - [架构说明](docs/architecture.md) — 进程模型、隔离机制、插件协议
+- [界面快照](docs/ui-snapshot.md) — 每个界面长什么样、哪些是不能动的设计约定
 - [插件开发指南](docs/plugin-dev-guide.md) — 5 分钟写一个插件
 - [功能开发记录](docs/DEVLOG.md) — 每个迭代做了什么、为什么、验证到什么程度
 - [迭代路线](docs/ROADMAP.md) — 版本规划与验收标准
@@ -84,8 +86,8 @@ src/main/        主进程：窗口/托盘/快捷键/插件管理/API 网关/存
 src/preload/     两座桥：panel.ts(面板) plugin.ts(插件 window.appapi)
 src/renderer/    主面板 UI（Vue3 + Pinia + Naive UI）
 plugins/         内置插件（workspace 子包，独立构建）
-scripts/         图标生成 / 打包插件收集 / 冒烟测试
-docs/            架构、开发记录、路线图、插件开发指南
+scripts/         图标生成 / 打包插件收集 / 冒烟测试 / 界面快照
+docs/            架构、开发记录、路线图、插件开发指南、界面快照
 skills/          插件开发 skill（AI 助手用，含脚手架脚本）
 ```
 
