@@ -82,7 +82,128 @@
 - [ ] v0.5.3 **安装器打磨**：自定义安装界面、安装后自启选项
 - [ ] v0.5.4 **崩溃/性能看板**：本地日志文件（`userData/logs/`），插件崩溃记录
 
-## v0.6+ — 探索项
+## v0.6.x — 内置 AI 应用与插件 AI 协议
+
+> 2026-11-02 开工，设计见 [ai-architecture.md](ai-architecture.md)。已定决策：AI 界面 =
+> 内置插件 `plugins/ai`；AI 服务 = 主进程 `src/main/ai/*`；协议升级纯增量（`apiVersion: 2`）；
+> 工具授权按 `risk` 分级 + 审计；MCP 落在 v0.6.4。开发在 `feat/ai` 集成分支，每版合回 `main`。
+
+- [x] v0.6.0 **AI 内核与对话**（已交付：`main/ai/{sse,chunk,provider,sessionModel,client,secrets,settings,store,chat,index}.ts`、
+  内置 AI 插件 `plugins/ai`（会话列表/流式消息/模型切换/停止/复制/reasoning 折叠）、契约新增权限与功能 `ai` 及 7 条
+  `plugin:ai.*` 通道 + `plugin:ai.delta` 事件流、网关新增 `internalOnly`（仅内置插件可调模型）、设置页「AI」分组
+  （6 种预设 + 密钥掩码 + `/models` 探活））
+  - 验收：✅ 填 key 后流式出字（mock 端点，端到端 15/15）；✅ 停止 431ms 内收到 `done{stopped:true}` 且保留已生成内容、无半截消息；
+    ✅ 重启后会话仍在（分文件 + index，索引损坏可按目录重建）；✅ `secrets.bin` 密文、界面只见 `sk-…a1b2`；
+    ✅ `pnpm test` 148/148（+25）；✅ `pnpm smoke` 95/95（+9）
+  - 遗留：真实第三方端点未验证（本机无 key，用 mock）；`reasoning` 字段在 deepseek-reasoner 的实测形态待补
+- [x] v0.6.1 **上下文与附件**（已交付：`main/ai/{tokens,extract,pdf,attach,summary}.ts`、
+  token 估算与预算裁剪（CJK 按字、末条必留、中间截断）、附件抽取（txt/md/json/代码/日志 →
+  GBK 回退 → docx 解 document.xml → PDF 走 unpdf 动态 import → 图片存原图 + 360px 缩略）、
+  多模态 content 数组与视觉模型门槛（`visionModels` 子串匹配，不支持时提前拦下）、
+  滚动摘要（只压本次被丢弃段、回答后异步、`saveSummary` 不动 updatedAt）、
+  插件页拖拽/选文件与附件气泡、设置页补「上下文窗口 / 能读图的模型」、面板右键「用 AI 询问」）
+  - 验收：✅ 文本附件抽取并进入请求体（冒烟）；✅ 不支持的类型被拒且说明原因；
+    ✅ 图片生成缩略图并以 `image_url` 走多模态数组；✅ 面板条目信息作为上下文可见；
+    ✅ `pnpm test` 186/186（+38）；✅ `pnpm smoke` 101/101（+6）
+  - 遗留：PDF 中文抽取质量未实测（无样本）；摘要请求仅 mock 端点手验，未做弱网/超时压测
+- [x] v0.6.2 **插件 AI 协议**（已交付：`plugin/manifestAi.ts`（apiVersion / window / ai 段校验，
+  路径必须插件目录内且存在，坏一项丢一项，external 型忽略 ai）、`ai/toolsSpec.ts`（ajv 编译参数
+  schema，校验器直接回「给模型看的原因」）、`ai/skillFile.ts`（front-matter 解析 + 按需加载正文）、
+  `ai/tools.ts`（目录 + 授权 + mtime 缓存、`plugin:ai.tools` internalOnly 通道）、
+  `config.aiToolGrants`（默认全空）、面板 AI 徽标（固定按钮出现时让位到右下角）、
+  设置页「AI 工具」逐插件开关、计算器示例（`calculate` + SKILL.md））
+  - 验收：✅ 计算器声明 tools.json 后图标出徽标、授权后工具进入下发清单、未授权时为空；
+    ✅ 撤销授权立即停止下发；✅ 探针插件「一半好一半坏」的 tools.json 只丢坏工具、
+    插件照常加载且错误有记录；✅ `pnpm test` 228/228（+42）；✅ `pnpm smoke` 109/109（+8）
+  - 遗留：本版只做登记与授权，执行链路见 v0.6.3；`ai.mcp` 仅校验存在，读取在 v0.6.4
+- [x] v0.6.3 **工具调用**（已交付：`ai/{toolCatalog,toolNames,builtinTools,toolExec,toolHost,toolCalls,confirm,audit}.ts`、
+  内置 7 个工具（launcher_search/open、clipboard_read/write、docs_search/read、skill_read）、
+  插件工具执行走「拉起居中页 → 等就绪 → send → 收执」（超时/崩溃重建一次/空闲 60s 回收）、
+  风险三级确认（确认框在 AI 页内渲染，见下）、audit.jsonl、单消息 4 轮 / 8 次上限、
+  `onDelta` 多订阅者 + 退订、计算器插件补 `onToolCall` 执行端）
+  - 验收：✅「把剪贴板里的地址用翻译插件翻一下」全链路跑通（含 write 确认，翻译页 webview 带着地址打开）；
+    ✅ `dangerous` 未获确认不执行（无「不再询问」选项）；✅ 插件超时/插件抛错以 `tool-result.error` 回给模型，
+    模型据此给出最终回答；✅ `audit.jsonl` 有据可查（含 confirm=allowed/denied）；
+    ✅ `pnpm test` 247/247（+19）；✅ `pnpm smoke` 124/124（+15）
+  - 与设计稿的偏差：确认框没有走核心渲染层的 `OverlayHost`——插件页是原生层，核心浮层会被它盖住，
+    改由 AI 页自己渲染（遮罩/Esc/焦点规则对齐）。工具宿主复用 pluginHost 视图而非独立隐藏页，
+    避免同插件双实例踩存储；代价是占用 5 个常驻视图名额
+  - 遗留：「插件未就绪」失败路径未在冒烟里造出来；确认超时固定 60s；内置工具没有逐项开关
+- [x] v0.6.4 **MCP 接入**（已交付：`ai/{mcpSpec,mcpClient,mcpManager}.ts`、`config.aiMcpApprovals`、
+  设置页「MCP 服务」分组 + `AiMcpConfirm` 确认弹窗、`panel:ai-mcp` / `panel:ai-mcp-decision`、
+  冒烟用假 server `scripts/mock-mcp-server.mjs`）
+  - 交付内容：`mcp.json` 解析（server 名/command/args/env/cwd/超时，坏一条丢一条）、
+    **命令指纹**（`command+args+env+cwd` 的 sha256 前 32 位，落 config，改任一字符即失效）、
+    自写 stdio JSON-RPC 客户端（按行分帧、initialize 握手、tools/list 翻页、tools/call、
+    stderr 尾 64KB、Windows `taskkill /T` 收子进程树）、懒启动（`ensureForChat` 3s 预算）、
+    连续失败 3 次本会话停用、按 `annotations` 推断风险（`destructiveHint`→dangerous、
+    `readOnlyHint`→read、否则 write）、退出时收进程
+  - 验收：✅ 声明的 server 默认 `pending` 且**没有进程被启动**；✅ 允许后建连并列出 2 个工具，
+    模型调用 `echo` 拿到「回声：…」并把结果写进回答；✅ 改 `args` 后状态回到 `stale`
+    （旧批准不再作数），重新批准才可用；✅ `crash` 工具让 server 退出码 7，
+    工具以错误回给模型、**同一会话的下一轮对话仍正常**；✅ 审计能区分 `source: 'mcp'`；
+    ✅ `pnpm test` 268/268（+21）；✅ `pnpm smoke` 135/135（+11，连续跑两次均通过）
+  - 与设计稿的偏差：① 没用 `@modelcontextprotocol/sdk`，自写最小客户端（只要 tools 一族，
+    进程/超时/崩溃计数需要自己掌控，理由与取舍写在 `mcpClient.ts` 头部）；② http 传输未做，
+    只支持 stdio（社区 server 绝大多数是 stdio，http 需要额外的鉴权与证书口径）；
+    ③ ~~工具宿主没做空闲回收~~（v0.6.10 补上：空转 30 分钟收掉、下次对话再拉起），
+    当时不做是因为重启成本（npx 装依赖）比省下的内存贵
+  - 遗留：~~`npx -y` 首次启动要下载依赖，可能超出 `MCP_CONNECT_TIMEOUT_MS`（20s）~~（v0.6.9 已给首次 45s）；
+    ~~本会话停用后无「重新启用」入口~~（v0.6.9 已加「重新尝试」）；~~进程无空闲回收~~（v0.6.10）；
+    `resources`/`prompts`/`sampling` 不支持；跨平台 stdio 路径差异留到 v0.7 盘点
+- [x] v0.6.5 **宿主界面统一**（已交付：`src/shared/theme.css` 设计令牌、`ContextMenu` 重写、
+  宿主/插件页各一份 `ConfirmDialog`、AI 会话/全部应用/设置/应用详情的破坏性操作收进 `···`）
+  - 验收：✅ 颜色/圆角/阴影全部走令牌；✅ 删除类操作不再与主操作并排；✅ AI 页横竖滚动条消失
+  - 遗留：~~插件页那份浮层组件与宿主重复~~（v0.6.9 已合并）；只重做了 AI 插件，计算器/记事本/翻译未对齐
+- [x] v0.6.6 **内置插件统一到同一套 UI 基线**（已交付：`src/shared/plugin-ui.css`、
+  `src/shared/ui/{menu.ts,PopMenu.vue,ConfirmDialog.vue}`、五个内置插件全部接入）
+  - 交付内容：插件页公共层（页头/标题/按钮/图标按钮/输入框/列表行/空态/提示/表单对话框），
+    只用令牌不写字面量；浮层菜单与确认框从 AI 插件提升为共享组件（宿主一份、插件一份，
+    不再每个插件各抄一遍）；剪贴板的行内 `✕` 与"清空"、翻译源的删除、手册文档的删除
+    全部收进 `···`/右键菜单 + 自绘确认，清空类操作从"点了就没了"变成先问一句
+  - 验收：✅ `pnpm typecheck` 零错误；✅ `pnpm build:plugins` 五个插件全过；
+    ✅ `pnpm smoke` 135/135（选择器契约未变）；✅ 逐屏截图核对（空态/列表/菜单/确认框/正文/管理页/表单弹窗），
+    四页 `scrollWidth === clientWidth`（无横向溢出）
+  - 遗留：~~`PLUGIN_FEATURES` 里的 `"ai"` 没有消费点~~（v0.6.10 已移除该名字）；
+    笔记本（external 型）无页面不参与；
+    浮层实现已与宿主合并（v0.6.9）；
+    ~~calculator 的键盘区在超宽窗口下按键会拉得很大~~（v0.6.8 已补最大宽度）
+
+- [x] v0.6.7 **AI 对话页体验收口**（已交付：过程折叠块、回合导航 + 回到底部、
+  对话内工具授权面板、设置页/应用管理页拖动区、代码块与行内格式、输入框自动增高）
+  - 验收：✅ 生成中过程展开、结束后收成一行（含用时/失败数）；✅ 长对话可跳回合、可回底部，
+    向上翻历史时不被增量拽走；✅ 在对话里开关插件授权即时生效；✅ 设置/全部应用页可拖窗口；
+    ✅ `pnpm typecheck` 0 / `pnpm test` 268 / `pnpm smoke` 135
+  - 遗留：~~行内渲染不含表格与嵌套列表~~；~~过程块以"最后一段正文"为界~~（两项均在 v0.6.9 收掉）
+
+- [x] v0.6.8 **计算器升级**（已交付：宽屏限宽居中、`^` 乘方、两种 `%`（取余/百分比）、
+  科学计数法、`⌫ ± x² 1/x` 键、`=` 之后的三种走向、边敲边算、历史记录（持久化/召回/回填）、
+  点结果即复制、带查询词打开预填）
+  - 验收：✅ `pnpm test` 301 全过（新增 33 条计算器用例）；✅ `pnpm typecheck` 0；
+    ✅ `pnpm build:plugins` 通过；✅ 1136×698 / 380×480 / 520×1000 三档界面核对；
+    ✅ `12,345×30%` → 3,703.5、`2^10` → 1,024、`1÷0` 报错且保留表达式、`↑` 召回上一条
+  - 遗留：`%` 按表达式语义（`100−30%` = 99.7 而不是 70）；历史不分天/不搜索/上限 30
+
+- [x] v0.6.9 **收尾三笔挂账**（已交付：宿主与插件页共用一份浮层实现、AI 正文表格与嵌套列表、
+  过程/回答分界改为「最后一次工具调用之后」、MCP 首次建连 45s + 停用后可「重新尝试」）
+  - 验收：✅ `pnpm typecheck` 0；✅ `pnpm test` 330/330（+29）；✅ `pnpm smoke` 135/135；
+    ✅ 宿主菜单上下键/分隔线/Esc 只关菜单、确认框托管模式无第二层遮罩、插件菜单不受影响；
+    ✅ 表格/三层列表/引用在 1136×698 与 520×680 两档核对（窄屏容器内横向滚，页面不溢出）
+  - 遗留：~~markdown 不做任务列表/嵌套引用/图片~~（v0.6.10 已补）；~~MCP 无空闲回收~~（v0.6.10）；
+    ~~宿主菜单宽度自适应后右缘与触发按钮可能差几像素~~（v0.6.10 改锚点对齐）；
+    MCP 仍只 stdio（无 `resources`/`prompts`/`sampling`）
+
+- [x] v0.6.10 **再收四笔挂账**（已交付：markdown 任务列表/嵌套引用/图片/单元格 `<br>`、
+  MCP 空闲回收、菜单右缘按锚点对齐、删掉 `features: ["ai"]` 这个没有消费点的名字）
+  - 验收：✅ `pnpm typecheck` 0；✅ `pnpm test` 347/347（+17：渲染 17 条含四条反例）；
+    ✅ `pnpm smoke` 135/135；✅ 插件页实测任务框 12×12 / 已完成取强调色 / 两层引用边框递进 /
+    图片 `max-width:100%` / 单元格 `<br>` 撑成两行（49px）/ 容器仍 `pre-wrap`
+  - 验收（菜单）：✅ 把菜单强行撑到 320px 宽后，菜单右缘与按钮右缘差 0px（旧写法会偏出 144px）；
+    ✅ 贴边时只夹进视口、不翻转（锚点模式）
+  - 说明：`features` 表如今只剩 `inline` 一项，且**只登记真有门禁的形态**；
+    老 manifest 若写了 `"ai"` 会被当作未知项告警丢掉，行为与之前完全一致（它本来就不生效）
+
+## v0.7+ — 探索项
 
 - 多视图尺寸：插件可申请不同面板尺寸（`appapi.window.setSize`，需权限）
 - 手册：整目录导入（当前为多选文件）、在线手册源（远程拉取 + 校验 + 缓存）

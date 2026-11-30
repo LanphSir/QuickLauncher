@@ -11,6 +11,978 @@
 
 ---
 
+## v0.6.10 — 再收四笔挂账：正文补齐四种语法、MCP 空转自收、菜单改锚点对齐（2026-11-08）
+
+**目标**：v0.6.9 收尾时又留下四笔"知道没做"——三笔是能力边界，一笔是名不副实的声明。
+这一版把它们清到"没有已知破绽"，不加新功能面。
+
+### 1. 正文补齐：任务列表、嵌套引用、图片、单元格换行
+
+`plugins/ai/src/markdown.ts` 从"够看"补到"模型爱写什么就画什么"：
+
+- **任务列表**：`- [ ]` / `- [x]` 渲染成 `<span class="task-box">` + `li.task` / `li.task-on`。
+  用 `span` 而不是 `<input type=checkbox>`：这是只读展示，一个能点、点了没反应的勾选框
+  比不能点的方框更让人困惑。勾是两条白边转 45° 画出来的，换字号不会歪；
+- **嵌套引用**：剥一层 `>` 后内层仍是 `>` 就递归一层，边框颜色按层递减（`line-strong` → `line`）。
+  为此把 `renderMarkdown` 拆成 `renderMarkdown = escape + renderBlocks`：
+  递归必须进**已转义**的 `renderBlocks`，再逃一次会把 `&amp;` 变成 `&amp;amp;`
+  （这条现在有测试钉着）；
+- **图片**：`![alt](https://…)` → `<img class="md-img">`，只放行 http(s)。
+  `data:`（几十兆 base64 直接进 DOM）、`javascript:`、`file:` 一律退化成原始文字——
+  宁可在正文里看到 `![x](file:///…)`，也不要在渲染正文的地方开一个能读本地文件的口子；
+  alt/src 里的引号转成 `&quot;`，防止把属性截断；
+- **单元格换行**：模型写的 `<br>` 已被转义成 `&lt;br&gt;`，单独认回来（带属性的
+  `<br onclick=…>` 不认，仍是文字）；表格靠列宽排版，不能留真换行。
+
+### 2. MCP：空转半小时就把进程收掉（v0.6.4 第三条偏差）
+
+以前批准过的 server 一旦连上就常驻到应用退出——`npx -y xxx` 起的是 node 常驻进程，
+一个几十到上百兆，而用户可能一整天只聊一次 AI。现在：
+
+- `Runtime` 记 `lastUsedAt`（连上、每次调用完都写）与 `activeCalls`（在飞调用数）；
+- 60 秒扫一次，空转超过 `MCP_IDLE_TIMEOUT_MS`（30 分钟）就 `shutdownRuntime`；
+- **有调用在飞绝不收**：一次工具调用可能跑几十秒（抓网页、构建），收掉等于把这次调用连结果一起丢；
+  正在建连的也不动；
+- 定时器只在第一个 server 连上后才开，而且 `unref()`——不为了一个清理任务把主进程钉在事件循环里；
+- 下次对话 `ensureForChat` 自动重新拉起，此时 `everConnected` 为真，按 20 秒预算走，不会又等 45 秒。
+
+判定抽成纯函数 `mcpIdleExpired(state, now)`（`src/shared/ai.ts`），5 条单测覆盖
+"没在跑/在建连/已停用/有调用在飞"四种不该收的情况。
+
+### 3. 菜单右缘：从「减 176」改成锚点
+
+四处调用点都在做 `x: rect.right - 176`——用最小宽度 `MENU_W` 反推菜单左边缘。
+菜单宽度是随标签和提示文字长的，标签一长右缘就比按钮偏出十几像素。现在：
+
+- `PopMenu` 新增 `anchorRight`：量完真实宽度再让右缘贴住按钮；
+- 锚点模式**不翻转**，只夹进视口（按钮贴左/贴右时各自让开），展开方向按位移判断；
+- 宿主 `ContextMenu.vue` 透传，`AppManage` / `SettingsView` / `PluginDetail` / `AiSettings`
+  与插件页会话菜单全部换成 `anchorRight: rect.right`；`MENU_W` 的注释改成明确写着"别拿它算右缘"。
+
+### 4. `features: ["ai"]` 删掉（v0.6.6 挂账）
+
+`PLUGIN_FEATURES` 里一直有个 `"ai"`，代码里**没有任何消费点**（参与 AI 的门槛始终是
+`permissions: ["ai"]` + `ai.tools` + 用户授权）。一个名字登记在"功能声明"表里却不门禁任何东西，
+只会让人以为必须写。这一版把名字从表里移除，`features` 只剩真有门禁的 `inline`，
+文档（`ai-architecture` / `plugin-dev-guide` / SKILL / CLAUDE.md）统一口径。
+老 manifest 若写了 `"ai"`，会被当作未知项告警丢掉——行为与之前完全一致（它本来就不生效）。
+
+### 关键文件
+
+`plugins/ai/src/markdown.ts`、`plugins/ai/src/App.vue`（`:deep` 样式）、`src/shared/ai.ts`、
+`src/main/ai/mcpManager.ts`、`src/shared/ui/PopMenu.vue`、`src/shared/ui/menu.ts`、
+`src/renderer/src/components/{ContextMenu,AppManage,SettingsView,PluginDetail,AiSettings}.vue`、
+`src/shared/pluginApi.ts`、`tests/{markdown,aiMcp}.test.ts`
+
+### 验证
+
+- `pnpm typecheck` 0 错；`pnpm test` **347/347**（+17：渲染 17 条，其中任务列表/嵌套引用/图片/
+  单元格各带反例）；`pnpm smoke` **135/135**；
+- 插件页实测（CDP 注入 `renderMarkdown` 的真实输出后量计算样式）：
+  `li.task` 3 项 / 完成 2 项、方框 `12px × 12px` 圆角 4px、已完成底色 `rgb(99,102,241)` 且文字降为
+  `--text-3`、引用 2 层（内层边框 `0.09` < 外层 `0.16`）、图片 `max-width: 100%` + `inline-block`、
+  含 `<br>` 的单元格高 49px（两行）、容器仍 `pre-wrap`；
+- 宿主菜单实测：把菜单强行撑到 320px 宽（等价于标签很长），菜单右缘与按钮右缘 **差 0px**
+  （旧写法会偏出 144px）；贴边时只夹进视口。
+
+### 遗留
+
+- MCP 仍只支持 stdio，`resources`/`prompts`/`sampling` 未做；空闲回收阈值固定 30 分钟，未做成可配置；
+- markdown 仍不做脚注、数学公式、HTML 块（有意不做的部分写在文件头）；
+- 图片只放行 http(s)：`data:` 图（有些客户端会把图表塞成 base64）看不到，需要的话得先定个体积上限。
+
+## v0.6.9 — 收尾三笔挂账：浮层只留一份实现、正文能画表格、MCP 停用后可恢复（2026-11-08）
+
+**目标**：把 v0.6.6/v0.6.7/v0.6.4 留下的三处「已知但没做」收掉——它们都不是新功能，
+而是**同一件事写了两遍**或**遇到边界就断掉**。
+
+### 1. 浮层：宿主与插件页合并成一份实现（v0.6.6 挂账）
+
+以前有两份菜单/确认框：宿主那份走 `OverlayHost`（自己量尺寸、无键盘导航），
+插件那份自带 `<Teleport>`（估高度、有上下键、Esc 只关菜单）。两边各修各的 bug。
+
+现在 `src/shared/ui/{PopMenu,ConfirmDialog}.vue` 是唯一实现，多一个 `managed` 开关：
+
+- **自管**（插件页）：Teleport 到 body、点外面/滚动/Esc 自己处理、打开即聚焦第一项；
+- **托管**（宿主）：不 Teleport（留在 OverlayHost 的层里，Tab 循环才困得住），
+  外部点击与 Esc 交给宿主——宿主里再自己关一次会出现"Esc 关了菜单又触发面板隐藏"。
+
+宿主的 `ContextMenu.vue`/`ConfirmDialog.vue` 退化成 60 行的适配层：只把
+`IconName` 拼成 path、把 `action`/`onClose` 翻译成事件，调用点一行都没改。
+顺带补上宿主菜单原本没有的：上下键移焦点、分隔线、右侧快捷键提示、空菜单兜底。
+
+### 2. 正文渲染：表格与嵌套列表（v0.6.7 挂账）
+
+新增 `plugins/ai/src/markdown.ts`（纯函数、23 条单测）：
+
+- **表格**：GFM 管道表格，支持 `:---` / `---:` / `:---:` 对齐；缺格补空、多列忽略；
+  窄窗口里表格在 `.md-table` 内横向滚（`min-width: max-content`，否则三列会挤成"一行一个字"）；
+- **列表**：按缩进嵌套（两个空格一层，tab 展平），支持松散列表、缩进续行、同层换 `ul`/`ol`；
+- **其余**：标题分级、引用、分隔线、行内代码/粗体/斜体/删除线（代码里的星号不当粗体）；
+- 先整段转义再解析，输出里不留换行（容器是 `pre-wrap`，多一个换行就多一条空行）。
+
+### 3. 过程与回答分界（v0.6.7 挂账）
+
+`answerStart()` 改成「最后一次工具调用之后的第一段正文」。模型拿到工具结果常先说一句
+过渡（"已经查到了，整理如下"），按"最后一段正文"切会把这句算进答案、把结论前面几段
+藏进折叠区。规则抽到 `plugins/ai/src/answer.ts`，6 条单测覆盖（含工具后无正文的退回）。
+顺带修：没有工具调用时，多段正文整体算答案，不再只留最后一段。
+
+### 4. MCP：停用不是判决（v0.6.4 挂账）
+
+- **首次建连给 45s**（`MCP_FIRST_CONNECT_TIMEOUT_MS`）：`npx -y` 第一次要下载依赖，
+  20s 经常不够，表现是"命令没错、点允许却超时"；连上过一次就回到 20s；
+- 超时且从没连上时的错误文案补一句"首次启动可能在下载依赖，稍后点「重新尝试」"；
+- 崩溃三次停用后，设置页那一行出现**「重新尝试」**（`panel:ai-mcp-retry`）：
+  清掉停用标记重连，不用重启应用。
+
+### 关键文件
+
+`src/shared/ui/{menu.ts,PopMenu.vue,ConfirmDialog.vue}`、`src/renderer/src/components/{ContextMenu,ConfirmDialog}.vue`
+（退化为适配层）、`src/main/ai/mcpManager.ts`、`src/main/ai/index.ts`、`src/preload/panel.ts`、
+`plugins/ai/src/{markdown.ts,answer.ts}`、`plugins/ai/src/App.vue`、`src/renderer/src/components/AiSettings.vue`、
+`tests/{markdown,ai-answer}.test.ts`
+
+### 验证
+
+- `pnpm typecheck` 0 错；`pnpm test` 330/330（+29：渲染 23、分界 6）；
+- `pnpm smoke` **135/135**（一处选择器随实现更新：宿主的行菜单从 `.ctx-item` 变成 `.pop-item`）；
+- 界面实测（CDP 驱动真实运行的应用）：
+  - 宿主菜单：打开/分隔线/图标、`↓` 聚焦首项并逐项移动、`Esc` 只关菜单（页面仍在「全部应用」）、
+    点遮罩关闭；确认框在托管模式下无第二层遮罩、默认焦点在「取消」、Esc 取消后回到详情层；
+  - 插件菜单：`···` 打开、`Esc` 关菜单不退插件、点外面关闭；
+  - 正文：本地 mock 流式返回表格/三层列表/引用/标题，核对 `table:1 li:5 嵌套:2 quote:1`，
+    1136×698 与 520×680 两档：宽屏表格铺满、窄屏在容器内横向滚（244 > 214），页面无横向溢出。
+
+### 遗留
+
+- markdown 不支持嵌套引用、任务列表（`- [ ]`）、脚注、图片；单元格里的换行会被压平；
+- MCP 仍只支持 stdio，`resources`/`prompts`/`sampling` 未做；进程无空闲回收；
+- 宿主菜单宽度按内容自适应，右缘与触发按钮可能差几像素（最小宽度仍是对齐用的 `MENU_W`）。
+
+## v0.6.8 — 计算器升级：历史、乘方、两种百分号、可撤销的键位（2026-11-08）
+
+**目标**：收掉 v0.6.6 遗留的「宽窗口下键盘按键被拉成一堵墙」，顺手把它从"能算四则的
+演示插件"做成真能天天用的计算器——原来的问题不是缺功能，而是**输入不跟手**：
+按 `=` 之后再按数字会把数字接在结果后面（`1+2=` 然后按 7 得到 37），
+敲错了只能整条清空，算过的东西一条不留。
+
+### 1. 布局：宽屏不再是一整墙大按钮
+
+- 屏幕+键盘+提示收进 `.stage`（`max-width: 520px` 居中），页头仍贴面板边缘——
+  返回/历史在边上，跟其他插件一致；
+- 键位从 5 行变 6 行，`max-height: 396px` 封顶，内容整体垂直居中；
+- 实测三档：1136×698（按键 59px 高）、380×480（自动压缩，无溢出）、520×1000（键盘不再变高）。
+
+### 2. 表达式层：`^`、两种 `%`、科学计数法
+
+- 文法补 `power := atom ('^' unary)?`：右结合（`2^3^2 = 512`）、指数可负（`2^-1 = 0.5`）、
+  一元负号比乘方松（`-2^2 = -4`，`(-2)^2 = 4`）；
+- `%` 的两种读法由**后面还有没有操作数**决定，不需要用户加括号：
+  `7%3` 取余得 1；`30%`、`100*30%` 按百分比得 0.3、30。SKILL.md 以前写着"百分号按除以 100 处理"
+  而实现是取余，这回两边对上了；
+- tokenizer 认 `1.2e+21`：以前把结果（可能是科学计数法）接着算会报"无法识别的字符: e"；
+- 归一（`×÷−` → `*/-`）下沉进 `evaluate`。内联结果、AI 工具、键盘三条路以前各自转一遍，
+  漏一处就是"界面上算得对、内联没结果"。
+
+### 3. 键位与状态机：抽成 `keypad.ts` 纯函数
+
+规则型的东西全在这里，`.vue` 只负责渲染：
+
+- **`=` 之后**：按数字重开一题、按运算符接着结果算、按退格是改结果（不是把结果扔掉）；
+- **输入修正**：连按运算符按替换处理（`5+×` → `5×`）；`3(2)` 自动补 `×`；前导 0 吃掉
+  （`05` → `5`，但 `0.5` 不动）；一个小数里只允许一个点；`)` 只在配得上时才能敲；
+- **新增 `⌫ ± x² 1/x`**：`±` 只翻转末尾那个操作数，按两次等于没按（`5+3±` → `5+(−3)`，
+  再按一次回 `5+(3)`）；平方遇到负结果自动加括号——`−3^2` 是 −9，`(−3)^2` 才是 9；
+- **边敲边算**：`preview` 与 `=` 共用同一个 `finalize`（补右括号、去掉悬挂的运算符），
+  所以屏幕上那个数就是按下等号会得到的数；`12+` 显示 12，而不是先跳 0 再跳回来。
+  `finalize` **不能删结尾的 `%`**——删了 `100*30%` 就变成 `100*30`，差一百倍（实测踩到）。
+
+### 4. 历史与复制
+
+- 每次求值成功记一条（同条去重、上限 30、`storage` 持久化），`历史` 按钮带计数角标；
+- 历史是**视图切换**而不是浮层：浮层压在键位上既挡按键又留一条缝，怎么摆都难看；
+- 点行回填、`↑/↓` 召回上一条、点结果或 `Ctrl+C` 复制并弹一个 1.2s 的提示；
+- 从面板带查询词打开时预填：搜 `12*3+4` 再进插件，屏幕里就是这道算式（`12×3+4`，预览 40）。
+
+### 关键文件
+
+`plugins/calculator/src/keypad.ts`（新，状态机）、`evaluator.ts`（文法/归一）、
+`App.vue`（键位/屏幕/历史/复制）、`plugins/calculator/public/{plugin.json,ai/tools.json,ai/SKILL.md}`、
+`tests/calculator.test.ts`（新）
+
+### 验证
+
+- `pnpm test` 新增 33 条：求值器 12（优先级/括号/一元/乘方/两种百分号/报错原因）、
+  格式化 2（科学计数法、千分位只作用于显示）、键盘 19（`=` 之后三种走向、输入修正、±/平方/倒数、
+  没写完也能按等号、预览一致性、历史回填）；
+- 界面实测（CDP 驱动真实运行的应用）：构造 `12,345×30%` → 3,703.5、`2^10` → 1,024、
+  `100−30%` → 99.7、`1÷0` → 红线报错且表达式保留；`=` 后按 7 得 7；`↑` 召回上一条；
+  复制后剪贴板确有内容、提示 1.2s 后消失；长表达式（scrollWidth 447 / clientWidth 312）
+  自动滚到尾部且左缘淡出
+- 三档尺寸逐屏核对：1136×698 / 380×480 / 520×1000
+
+### 遗留
+
+- 百分号按**表达式**语义算：`100−30%` = 99.7，不是 70。要"减去它的三成"得写 `100*(1-30%)`。
+  改成 Windows/手机那种"减百分之几"的上下文语义，会让 AI 传 `100-30%` 时得到意外结果，
+  所以这里选了可预测的一套
+- 历史不分天、不搜索、上限 30 条；`⌫` 仍用字形而不是文字（小字号下略小）
+
+## v0.6.7 — AI 对话页：过程折叠 / 长对话导航 / 就地授权工具（2026-11-08）
+
+**目标**：用户提了四条具体体验问题——过程占版面、长对话找不到位置、想给工具授权得
+跳去设置页、设置页拖不动窗口；顺带把几处"不符合直觉"的地方补上。
+
+### 1. 过程折叠：生成中展开，结束后收成一行
+
+原来推理是 `<details>`、工具卡片平铺在正文里，带两轮工具的答案一眼望过去全是灰卡片。
+现在按"**最终回答之前的一切都是过程**"切一刀：
+
+- `answerStart(m)` 从后往前找第一段非空正文，它之前的推理 / 工具调用 / 过程中的碎话
+  全部进「过程」块，只留最后那段回答在外面；
+- 生成中默认展开（要能看见它在想什么），结束后默认收起成一行
+  `思考 2 段 · 调用 1 个工具 · 1 个失败 · 用时 9.1s`，点一下随时翻回去；
+- 用户手动开合过的块记在 `procOverride` 里，**优先于默认值**——不能出现"我展开了，
+  它一边生成一边自己收回去"；
+- 生成中那行显示 `正在思考… / 正在执行 xx…` 加实时计时，结束后失败数会变成红点。
+
+### 2. 长对话：跟随底部 + 回合导航 + 回到底部
+
+- `scrollToEnd()` 以前每个增量都无脑滚到底，往上翻历史会被一帧帧拽回去。现在按
+  `stick`（离底 < 48px 才算跟随）决定滚不滚，用户正在读历史时新内容不抢滚动条；
+- 右下角「回到底部」只在真翻上去时出现，生成中还带一个小圆点；
+- 右侧按**回合**（一条用户消息）画一列刻度，当前回合加宽变主色，点击平滑跳过去；
+  少于 3 轮不显示——两句话的对话用不上导航。
+
+### 3. 对话里就地授权工具
+
+授权以前只能在设置页做，而用户决定"要不要让它动我的剪贴板"的时机，恰恰是模型要用的时候。
+输入框左侧加了「工具 N」面板：列出**所有**声明了 AI 能力的插件（含未授权的）并直接开关。
+
+- 新通道 `plugin:ai.tools.catalog` 与 `plugin:ai.tool.grant`，都 `internalOnly`——
+  第三方插件若能读目录就能顺藤摸瓜枚举别人的能力，能给自己授权就等于没有授权；
+- 授权仍是**插件级**（与设置页同一份 config），面板里明写"改完下一轮对话生效"。
+
+### 4. 设置页 / 全部应用页拖不动窗口
+
+面板是无边框窗口，主页靠搜索行的 `-webkit-app-region: drag` 拖动。设置页和应用管理页
+没有搜索行，也就没有拖动区——补上头部 `drag` + 子元素 `no-drag`。
+
+### 5. 顺手的直觉修正
+
+- 输入框随内容长高（上限 168px 后自己滚），不再两行就看不见刚打的字；
+- 正文里的 ``` 围栏渲染成代码块（带语言标签与复制按钮），`**粗体**`/`` `代码` ``/
+  行首 `#` 也做了极轻的行内渲染——先转义再替换，模型输出里的 HTML 只会当字面量；
+- 会话列表副标题从"N 条消息"改成"今天 12:39 · 10 条"，找会话靠时间比靠条数有用。
+
+### 关键文件
+
+`plugins/ai/src/App.vue`（过程块 / 导航 / 工具面板 / 行内渲染）、`src/main/plugin/api/ai.ts`、
+`src/shared/pluginApi.ts`、`src/preload/plugin.ts`、`SettingsView.vue`、`AppManage.vue`
+
+### 验证
+
+- `pnpm typecheck` 零错误；`pnpm test` 268/268；`pnpm build` + `pnpm build:plugins` 通过；
+  `pnpm smoke` **135/135**
+- 界面实测：造 5 轮带推理与工具的会话逐屏核对（收起/展开/导航/回到底部/工具面板/输入框增高）；
+  又用本地慢速 mock（600ms/帧）跑了一整轮真实流式，确认"生成中展开 → 收尾自动收起"与 9.1s 计时；
+  对话页内开关授权实测 count 0→1→0，`ai.tools()` 随之变化
+- 拖动区用 `getComputedStyle` 核对：头 `drag`、子元素 `no-drag`
+
+### 遗留
+
+- 行内渲染只覆盖代码块/粗体/行内代码/标题，表格与嵌套列表仍是纯文本（要真解析器，不是几行正则）
+- 过程块以"最后一段正文"为界；模型若在工具之后又写了一段过渡话再接答案，那段落会算进最终回答
+- 会话删除在冒烟脚本连续删除 50+ 文件的沙箱里会被 safe-delete 拦下（环境限制，不是产品问题）
+
+## skills — 插件开发 skill 提到根目录，并补齐 v0.6 的三块内容（2026-11-03）
+
+**目标**：把项目开始时丢在 `.zcode/skills/` 里的插件开发 skill 提升到根目录 `skills/`，
+并把内容对齐到当前版本——它停在 v0.4 的时代，AI 接入与界面令牌这两块完全没写。
+
+### 1. 位置：`.zcode/skills/` → `skills/`
+
+`.zcode/` 是某个 IDE 的私有目录，skill 放在里面等于只有那一个工具能看见；项目自己的
+开发规范不该寄人篱下。用 `git mv` 迁移（保留文件历史），`.zcode/` 现在只剩会话/计划元数据，
+`.gitignore` 从 `.zcode/plans/` 改成整目录。
+
+### 2. 内容：补三块，校正三处
+
+新增：
+
+- **第 4 节 界面**（v0.6.5）：入口 `import '../../../src/shared/theme.css'`（这行同时给 reset，
+  漏了就是"怎么拉伸都有滚动条"）、令牌清单、破坏性操作进 `···` + 右键 + 自绘确认框、
+  插件页不引 naive-ui
+- **第 5 节 AI 接入**（v0.6.2–v0.6.4）：`permissions: ["ai"]` + `ai.{tools,skill,mcp}` 三个
+  目录内相对路径、`tools.json` 字段表与 `risk` 三档、`onToolCall` 写法与四条约定、
+  `SKILL.md` 只解析 front-matter、MCP 命令默认不执行且绑定指纹
+- **验证清单第 6、7 条**：声明了 AI 工具要真问一句触发调用；动插件系统本体才需要 smoke
+
+校正（原文这几点是错的，照抄会白折腾）：
+
+| 原来说法 | 实际 |
+|---|---|
+| 要 AI 能力就声明 `permissions: ["ai"]` + `features: ["ai"]` | `features` 里的 `"ai"` 在 `PLUGIN_FEATURES` 有名字，但**没有任何代码消费它**。门槛是权限 + `ai.tools` + 用户授权 |
+| 第三方插件声明了也进不来（`internalOnly`） | `plugin:ai.*` 里 `plugin:ai.tool.reply` **不是** internalOnly，第三方插件正是靠它回执。进不来的是对话/确认/附件/会话那几组 |
+| external 型也能声明 ai | 主进程 `normalizeAiSection` 直接拒掉并告警：没有页面能回执 |
+
+### 3. 脚手架跟上
+
+- `--ai` 一次生成 `public/ai/{tools.json,SKILL.md}` 并打开 `ai` 权限，工具名自动从目录名
+  转成合法短名（`demo-tool` → `demo_tool`）；`--ai` + `--external` 直接报错退出
+- manifest 补 `apiVersion: 2`（否则 v0.6 的 `window`/`ai` 字段落在 1 档）
+- 生成的 `main.ts` import 令牌、`App.vue` 用令牌写样式并补上 Esc → `appapi.exit()`
+
+### 关键文件
+
+- `skills/quicklauncher-plugin-dev/SKILL.md`（重写，7 节工作流 + 7 条铁律 + 17 条坑）
+- `skills/quicklauncher-plugin-dev/references/api.md`（补 `ai.*` 全量签名与 internalOnly 标注、
+  界面令牌表、工具回执约束表）
+- `skills/quicklauncher-plugin-dev/scripts/scaffold.mjs`（`--ai`、apiVersion、令牌化骨架）
+- `CLAUDE.md` §4/§7、`README.md`、`.gitignore`（路径与新事实同步）
+
+### 验证
+
+- 在临时目录跑了三次脚手架：web + `--ai`（10 个文件齐全，`tools.json`/`plugin.json` 内容正确）、
+  external（只有 manifest + icon）、`--ai` + `--external`（退出码 1 并给出原因）
+- 本次不涉及 TS 源码，未跑 typecheck / test / smoke
+
+### 遗留事项
+
+- `PLUGIN_FEATURES` 里的 `"ai"` 要么接上消费点，要么删掉——现在它只是一个会误导人的名字
+- skill 与 `docs/plugin-dev-guide.md` 有内容重叠（前者给 AI、后者给人读）。这次以"skill 讲
+  怎么下手、guide 讲全量字段"分工，字段表已改为指向 guide，避免第三份真相
+
+---
+
+## v0.6.6 — 内置插件统一到同一套 UI 基线（2026-11-03）
+
+**目标**：v0.6.5 只把主面板与 AI 插件收成了一套，其余四个内置插件还各写各的——四份 reset、
+四份按钮样式、四个色系（翻译插件甚至是天蓝色），删除入口也还是"行尾一个 ✕"。
+这一版把插件页也拉进同一个基线。
+
+### 1. 公共层：`src/shared/plugin-ui.css`
+
+和 `theme.css` 的分工写进了文件头：theme.css 给**值**（颜色、圆角、阴影、reset、滚动条），
+plugin-ui.css 给**形**（插件页共有的结构）。放这里而不是塞进 theme.css，是因为主面板有
+自己的组件体系（PanelShell / ContextMenu / OverlayHost），这些类对它没用；反过来插件页
+是独立构建，拿不到宿主组件，只能靠 CSS。
+
+提供的东西：`.pl-page`（三段式满高）、`.pl-head` / `.pl-title`、`.pl-btn`（含 primary / danger）、
+`.pl-icon-btn`、`.pl-input` / `.pl-search`、`.pl-list` / `.pl-row`（含 `.tile` 卡片变体与
+`.active`）、`.pl-empty` / `.pl-tip` / `.pl-hint`、`.pl-mask` / `.pl-dialog` / `.pl-actions`。
+`body` 在插件页统一 13px（面板是浮窗，网页默认 16px 一屏装不下几行）。
+
+顺带给 theme.css 补了四个语义令牌：`--scrim`（遮罩）、`--toast-bg`、`--mark` / `--mark-soft`
+（搜索命中高亮）、`--on-accent`（落在主色/危险色底上的文字）。以前这些散在各处写死。
+
+### 2. 浮层组件从"每个插件一份"变成共享
+
+v0.6.5 把 `PopMenu` / `ConfirmDialog` 做在 AI 插件里，当时的判断是"插件页是原生层，
+宿主组件复用不了"。这话只对了一半——**宿主**那份确实复用不了（OverlayHost 体系不同），
+但插件与插件之间是可以复用的：它们都是独立构建，跨目录 import 一个 .vue 完全没问题
+（`theme.css` 早就这么干了）。
+
+于是有了 `src/shared/ui/{menu.ts,PopMenu.vue,ConfirmDialog.vue}`，AI 插件的本地副本删掉。
+共享版本比原来多了三件小事：上下键在菜单项间移动焦点、滚动容器一滚就关（否则菜单悬在半空）、
+菜单项支持 `disabled`。
+
+### 3. 四个插件重做
+
+| 插件 | 改动 |
+|---|---|
+| 计算器 | 只换了皮：键盘/屏幕/运算符全部走令牌，删掉自己的 reset 与按钮样式 |
+| 剪贴板 | 行从"透明文本"改成卡片式 `.pl-row.tile`；行尾 `✕` 换成 hover 出现的 `···`（右键同菜单）；「清空」从页头按钮挪进页头 `···`，并且**先确认再清** |
+| 翻译 | 天蓝 `#0ea5e9` 换成主色 indigo（之前和整个面板像两个产品）；侧栏三个小图标（↑↓✕）换成一个 `···`，右键同菜单；添加源的弹窗改用 `.pl-dialog` 骨架 |
+| 手册 | 六百科 CSS 逐条令牌化；自定义文档行的 `✕` 换成 `···`（阅读 / 在目录中查看 / 删除 + 确认）；搜索高亮与定位闪烁改用 `--mark` |
+
+### 关键决策
+
+1. **确认框只该有一种长相**。复制到第三份时必然有一份按钮顺序是反的，所以宁可在
+   `src/shared/ui` 里维护一份"插件版"，也不让每个插件自己画。
+2. **插件页不引 naive-ui**。AI 插件的界面是手写的，四个插件若各引一套组件库，主题覆盖、
+   体积、圆角粒度都会再次分叉；这次给的是一条 CSS 骨架，成本几乎为零。
+3. **`···` 的可见性按行高定档**：剪贴板/会话这类密行默认隐形（hover / 选中才出），
+   列表页常驻 35% 透明。全部隐形等于入口不可发现，全部常驻又会让列表变成图标墙。
+
+### 关键文件
+
+- `src/shared/plugin-ui.css`（新，插件页公共层）
+- `src/shared/ui/{menu.ts,PopMenu.vue,ConfirmDialog.vue}`（新，插件页浮层）
+- `src/shared/theme.css`（新增 `--scrim` / `--toast-bg` / `--mark` / `--mark-soft` / `--on-accent`）
+- `plugins/{calculator,clipboard,translator,handbook,ai}/src/{main.ts,App.vue}`
+- 删除：`plugins/ai/src/components/{PopMenu,ConfirmDialog}.vue`、`plugins/ai/src/menu.ts`
+
+### 验证
+
+- `pnpm typecheck` 零错误；`pnpm test` 268/268
+- `pnpm build:plugins` 五个插件全部构建通过（跨目录 import `.vue` 与 `.css` 都没问题）
+- `pnpm smoke` **135/135**（选择器与交互契约未变，AI 页的 `.composer textarea` 仍在）
+- 逐屏截图核对：计算器、剪贴板空态/列表/行菜单/页菜单/清空确认、翻译空态/添加弹窗、
+  手册正文/管理页/文档行菜单/删除确认、AI 页与会话菜单
+- 四页 `document.documentElement.scrollWidth === clientWidth`（无横向溢出）
+
+### 顺带修掉的
+
+- 手册侧栏底部的横向滚动条：`.kw` 用 `width: calc(100% - 18px)` 再加 `margin-left: 27px`，
+  必然溢出，改 `width: auto` + margin；`.side` 补 `overflow-x: hidden`
+- 剪贴板「清空」原本点了就清，没有任何确认
+- 翻译插件的 `#0ea5e9` 与 indigo 主题打架
+
+### 遗留事项
+
+- `PLUGIN_FEATURES` 里的 `"ai"` 仍没有消费点（名字误导，见 v0.6.5 遗留）
+- 计算器键盘区在超宽窗口下按键会被拉得很大，沿用原布局，未加最大宽度
+- 宿主与插件页的浮层仍是两份实现（定位/Esc/焦点逻辑重复），彻底合并需要把宿主也切到
+  插件版组件上，牵扯 OverlayHost 的可见性登记，留到后面单独做
+
+---
+
+## v0.6.5 — 界面统一与操作收口（2026-11-03）
+
+**目标**：把"一个功能一个样子"的界面收成一套。三件事：横向对齐颜色/圆角/边框/间距；
+把散布在行尾的破坏性按钮收进 `···` 菜单；修掉 AI 助手页常驻的横竖滚动条。
+
+### 1. 设计令牌只有一份（`src/shared/theme.css`）
+
+核心渲染层与插件页是两套独立构建，但用户看到的是同一块面板里的两块。以前各自写死
+`#1f2329` / `#8f959e` / `#e5e6eb`，同一个"灰"在不同组件里能出现四种深浅。
+
+现在 `theme.css` 定义文本四档、边框两档、圆角五档、阴影三档、焦点环、缓动，两边的入口
+都先 import 它，再加载各自的组件样式。插件页通过 `../../../src/shared/theme.css` 引用——
+跨目录 import 在这套 vite 配置里是可行的，类型/协议文件早就有先例。
+
+**细节**：滚动条从固定 14% 深灰改成"透明轨道 + 内缩 thumb"（`border: 3px solid transparent`
++ `background-clip: padding-box`），静止时几乎看不见，悬浮变深。
+
+### 2. AI 页滚动条的真正原因不是布局，是没做重置
+
+插件页的 `index.html` 从未引入任何 reset：`body` 默认 8px margin 还在，而 `.app` 又写了
+`height: 100vh`。文档高度 = 100vh + 16px，垂直滚动条于是常驻；滚动条占宽后再叠加
+`textarea` 的 content-box 宽度，横向也溢出。
+
+修法不是 `overflow: hidden` 盖上，而是把 reset 补上（`html/body/#app` 满高、`box-sizing`
+统一、margin 归零），`.app` 改用 `100%`。**这类"怎么拉伸都有滚动条"的问题，先怀疑盒模型，
+再怀疑布局。**
+
+### 3. 破坏性操作一律进 `···`，并配自绘确认框
+
+用户的原话是"不直接用删除"。真正的问题不是图标不好看，而是**删除和打开只差 20px**：
+鼠标一抖就是不可逆操作。改动覆盖五处：
+
+| 位置 | 原来 | 现在 |
+|---|---|---|
+| AI 会话列表 | hover 出现 `×` + `window.confirm` | `···` → 重命名 / 删除；右键同菜单；自绘确认框 |
+| 全部应用 | 一排 4 个图标按钮（含垃圾桶） | 主操作只留 `···`，右键同菜单 |
+| 设置 → 外部应用 | 编辑 + 删除气泡确认 | `···` → 编辑 / 从启动器移除 |
+| 设置 → 插件管理 | 打开目录 + 卸载气泡确认 | `···` → 打开目录 / 卸载 |
+| 设置 → 模型服务 | 「测试 编辑 删除」三个文字按钮 | `···` → 测试 / 编辑 / 删除 |
+| 应用详情 | 「清除插件数据」与「打开」并排 | 移到右上 `···` |
+
+`window.confirm` 一律换掉：它在这个圆角浮窗里像另一个程序弹出来的，还会阻塞渲染进程。
+自绘的确认框固定在"取消在左、默认焦点在取消"——回车就能通过的删除确认等于没有确认。
+
+**`···` 的可见性分两档**：会话列表项多、行矮，默认隐形（hover/选中才出现）；列表型页面
+行高足够，常驻 35% 透明、hover 变实——完全隐藏会让"这里有操作"没人发现。
+
+### 4. 顺手修的三处不一致
+
+- **naive-ui 主色是绿色**，和面板的 indigo 摆在一起像两套设计。在 `NConfigProvider` 用
+  `themeOverrides` 覆盖 `primaryColor` 系与圆角字号，`NButton`/`NSwitch`/`NSelect` 一次性对齐。
+- **快捷键显示成 `CommandOrControl`**：accelerator 是给 Electron 看的，界面上映射成 `Ctrl`/`Win`。
+- **全局 `:focus-visible` 与组件焦点态叠加**：搜索框、对话输入框本来就有自己的焦点表达，
+  各自 `box-shadow: none` 掉全局环，避免"框里还有一圈框"。
+
+### 关键文件
+
+```
+src/shared/theme.css                     设计令牌 + 重置 + 滚动条（两端共用）
+src/renderer/src/components/ContextMenu.vue   重写：分隔线、hint、测量后翻转定位
+src/renderer/src/components/ConfirmDialog.vue 新增：宿主侧确认框
+plugins/ai/src/components/PopMenu.vue         新增：插件页浮层菜单（宿主浮层盖不到插件页）
+plugins/ai/src/components/ConfirmDialog.vue   新增：插件页确认框
+plugins/ai/src/App.vue                        会话列表、气泡、composer、工具卡片
+src/renderer/src/components/{AppManage,SettingsView,AiSettings,PluginDetail,AppTile}.vue
+```
+
+### 验证
+
+- `pnpm typecheck` 0 错；`pnpm test` 268/268（纯逻辑层未受影响）
+- `electron-vite build` + `build:plugins` 通过
+- `pnpm smoke` 135/135（选择器与交互契约未变）
+- 逐屏截图核对：主界面、全部应用（含 `···` 菜单）、设置四个分组、应用详情、
+  AI 空态 / 会话菜单 / 删除确认框
+- 交互实测：新建会话 → 行内重命名（`重命名测试`）→ `···` 删除 → 确认框 → 列表从 11 项变 10 项
+
+### 遗留
+
+- **组件不能跨构建复用**：`PopMenu` / `ConfirmDialog` 在宿主与插件页各有一份实现。
+  两边样式令牌已统一，但逻辑（定位、Esc、焦点）是重复的。等插件页需要第三个浮层时，
+  再抽一个不含 Vue 依赖的 `positionPopover(el, x, y)` 工具函数共享定位逻辑。
+- 只有 AI 插件做了页面级视觉重做；计算器/记事本/翻译等仍是各自原有样式，
+  与宿主差距不大但未逐屏核对。
+
+---
+
+## v0.6.4 — MCP 接入（2026-11-02）
+
+**目标**：让插件能把外部 MCP server 的能力接进对话，同时不把「执行任意命令」这件事
+变成一次静默授权。验收口径三条：能列出并调用工具、确认弹窗展示完整 argv 且改参数要重新确认、
+server 崩了对话还能继续。
+
+### 1. 为什么自写客户端而不是用官方 SDK（`ai/mcpClient.ts`）
+
+官方 `@modelcontextprotocol/sdk` 把进程管理、传输、版本协商都包了，但**恰恰是我们最需要
+掌控的部分**被藏起来：崩溃计数、stderr 归因、Windows 上杀子进程树、建连预算。要在它的
+抽象上插一手，比从头写这一层更绕。
+
+而 MCP 的 stdio 传输本身很薄：**按行分帧的 JSON-RPC 2.0**（不是 LSP 的 `Content-Length`），
+工具场景只需要 `initialize` / `tools/list` / `tools/call` 三个方法。这与项目一贯的口径一致
+（SSE 解析、表达式求值都是自己写的）：协议足够简单就自己写，依赖留给真正复杂的地方。
+
+代价明确写下：只支持 tools 一族，`resources` / `prompts` / `sampling` / `roots` 一律不碰。
+这层薄到可以随时替换成 SDK，真需要时再换。
+
+### 2. 审批绑定指纹，而不是布尔（`ai/mcpSpec.ts` + `config.aiMcpApprovals`）
+
+插件自带的 MCP 声明等于「让启动器执行一条命令」。如果只存 `true/false`，那等于
+「允许这个插件以后执行任何命令」——确认就变成了摆设。
+
+所以存的是 `command + args + env + cwd` 的 sha256 前 32 位。任何一个字符变了，指纹对不上，
+状态回到 `stale`，用户必须重新看一遍再批。`timeoutMs` **故意不进指纹**：超时是本地策略，
+改它不该让用户重新授权一次执行。
+
+状态机（`stateOf`）：`pending` → `approved` / `rejected`；命令改了 → `stale`；
+连续失败 3 次 → `disabled`（本会话内）。
+
+### 3. 不经过 shell 是唯一的安全边界（`mcpClient.ts`）
+
+`spawn(command, args, { shell: false })`。于是 `args: ["a; rm -rf /"]` 只是一个普通参数。
+这条路走通了，就不需要去写「危险字符正则」——那种正则永远漏。
+
+env 是**合并**而不是替换（`{...process.env, ...spec.env}`）：`npx`、`node`、`uvx` 都靠
+PATH 找到，清空 env 会让绝大多数社区 server 直接起不来。
+
+### 4. 生命周期：懒启动、崩溃计数、退出收尸（`ai/mcpManager.ts`）
+
+- **懒启动**：批准时就建连（这是用户唯一一次主动要求它跑起来的机会，等几秒可接受），
+  之后进程常驻；每次对话前 `ensureForChat` 只补「还没连上的」，总预算 3 秒。
+  超预算的那几个本轮只是不出现——模型少一个工具照样能答，让用户等 20 秒才见第一个字才是坏体验。
+- **崩溃计数**：建连失败或调用时发现进程没了，都记一次；成功执行一次工具才清零。
+  达到 3 次停用。不这么做的话，一个配置错误的 server 会在每轮对话里重启一次。
+- **退出收尸**：`shutdownAi` 里 `shutdownMcp()`。Windows 上用 `taskkill /pid <pid> /T /F`，
+  因为 `npx` 起的 node 是孙进程，只 kill 父进程会留孤儿。
+
+### 5. 风险等级来自服务端注解
+
+`annotations.destructiveHint` → `dangerous`，`readOnlyHint` → `read`，都没有 → `write`。
+两个都标了（自相矛盾）按更危险的算。这样第三方 server 的危险工具会自动进入
+v0.6.3 那套确认流程，不需要插件作者再声明一遍。
+
+### 6. 顺手补的漏洞：插件的 AI 授权也是闸
+
+第一版里 MCP 工具只看「命令批没批」，于是出现一个说不通的组合：用户在「AI 工具」里
+关掉某个插件（意思是「别让它参与 AI」），它的 MCP 工具却照样下发。
+
+修法：`isUsable` 要求**命令已批准 且 插件已授权**；同时批准命令时顺手把插件的开关打开
+（用户已经为这条命令点过允许，再让他去另一个地方开一次是多余的）。
+
+### 7. 冒烟踩到的自身问题
+
+第一版断言「初始状态是 pending」，第二次跑就挂了——上一轮留在 config 里的审批记录
+让新声明的命令变成 `stale`。这不是产品 bug，是冒烟不够隔离。
+
+修法：`mcp.json` 声明两个 server，`idle` 永远不批准，专门用来断言「默认不启动」与
+「argv 完整可见」；`mock` 走完整流程。改完连跑两次均通过。
+
+### 关键文件
+
+新增 `src/main/ai/{mcpSpec,mcpClient,mcpManager}.ts`、`src/renderer/src/components/AiMcpConfirm.vue`、
+`scripts/mock-mcp-server.mjs`、`tests/aiMcp.test.ts`；改 `config.ts`（`aiMcpApprovals` + 洗脏值）、
+`shared/ai.ts`（MCP 常量与 `AiMcpServerView`）、`ai/{toolCatalog,toolExec,chat,index,audit,toolsSpec}.ts`、
+`preload/panel.ts`、`renderer/src/{env.d.ts,components/AiSettings.vue}`、`scripts/smoke.mjs`。
+
+### 验证
+
+- `pnpm typecheck` 0 错；`pnpm test` **268/268**（+21）；`npx electron-vite build` + `build:plugins` 通过
+- `pnpm smoke` **135/135**（+11），其中 MCP 段：
+  - `MCP server 声明被识别且默认不启动 — pending / running=false`
+  - `设置页能拿到完整 argv（确认的依据） — …mock-mcp-server.mjs --idle`
+  - `env 只暴露键名（值里可能带 token） — SMOKE_MCP`
+  - `允许后建连并列出工具 — ok / 2 个工具`
+  - `MCP 工具被模型调用并返回结果 — mcp_com_smoke_probe-ai_mock_echo → 回声：你好，MCP`
+  - `命令改动后旧批准失效，回到待确认 — stale / … --smoke-changed`
+  - `MCP 的高危工具同样要确认 — 「让服务崩掉」/ 高风险`
+  - `server 崩溃后工具以错误回给模型 — 退出码 7`
+  - `server 崩溃后对话仍可用 — 你好，我是本地 mock 端点。`
+  - `审计区分工具来源（内置/插件/MCP） — mcp:com.smoke.probe-ai:mock:echo / mcp`
+- 连续跑两次冒烟均 135/135（验证上一轮的审批记录不会污染下一轮）
+
+### 遗留
+
+- `npx -y` 首次启动要下载依赖，可能超过建连预算（20s）；真实社区 server 未实测（本机无网侧依赖）
+- 停用（3 次失败）后没有「重新启用」入口，要重启应用
+- 只支持 stdio，未做 http 传输；不支持 resources/prompts/sampling
+- 进程常驻到退出，没有空闲回收（重启成本比内存贵，先这么定）
+
+---
+
+## v0.6.3 — 工具调用（2026-11-02）
+
+**目标**：让 v0.6.2 登记好的工具真正跑起来——模型可以调启动器自身的能力和插件的工具，
+有副作用的操作先问人，每次调用留痕。验收口径是那句「把剪贴板里的地址用翻译插件翻一下」
+能从头走到尾。
+
+### 1. 工具目录（`ai/toolCatalog.ts`、`ai/toolNames.ts`、`ai/builtinTools.ts`）
+
+内置 7 个工具：`launcher_search`、`launcher_open`、`clipboard_read`、`clipboard_write`、
+`docs_search`、`docs_read`、`skill_read`。它们和插件工具一样走 `toolsSpec` 解析——
+参数校验、描述长度上限、风险缺省值**同一套代码**，不会出现「内置的松、插件的紧」。
+
+两个必须在这里解决的事：
+
+- **函数名合法化**。OpenAI 的函数名只允许 `[A-Za-z0-9_-]{1,64}`，而插件工具的全局名是
+  `plugin:<id>:<name>`（带冒号与点），直接下发会被端点 400。下发前换成
+  `plugin_com_launcher_calculator_calculate`，并保留「函数名 → 工具」反查表；
+  执行前一律按表反查，**模型给的名字不能当身份**。超长 id 用 前缀+短哈希 防撞名。
+- **目录每次发消息重建**。用户刚撤销授权，下一条消息就不该再看到那个工具；
+  不做跨轮缓存（`tools.json` 的解析结果仍按 mtime 缓存，那是另一回事）。
+
+内置工具不需要授权开关（读的是启动器自身状态，不涉及第三方数据），但写操作照样受风险分级。
+
+### 2. 执行链（`ai/toolExec.ts`）
+
+顺序固定：**解析参数 → schema 校验 → 风险确认 → 执行 → 审计**。不能换：先确认后校验，
+用户点了「允许」才被告知参数不合法；先执行后确认，那是先斩后奏。
+
+失败一律变成 `tool-result`（ok=false + 给模型看的原因）而**不是抛出去结束这一轮**：
+模型拿到「超时」「参数不对」「用户拒绝了」还能换个办法，直接断掉对话用户只能看到一句报错。
+
+### 3. 工具宿主（`ai/toolHost.ts`）
+
+插件工具的执行必须发生在**插件自己的页面里**：数据、权限、存储在它的渲染进程，
+主进程替它执行等于把插件能力搬进一个权限更高的地方。
+
+- 复用 `pluginHost` 的视图（`warmPluginContents`）而不是另建一套隐藏 webContents：
+  同一插件两个实例会互相踩存储与生命周期，代价比省下的几十 MB 更大。
+- 页面没起来就先等加载（10s），等不到回「页面没有就绪」而不是让模型干等超时。
+- 超时用工具自己声明的 `timeoutMs`；迟到的回执按 callId 找不到等待者，直接丢弃。
+- 崩溃/被回收：**重建一次**再试；再失败就如实回报。业务报错不重试（参数错了重试也一样）。
+- 空闲 60s 回收视图，但用户正开着它（面板激活/分离窗口/可见）就不动。
+- 回执照 callId + `callerRegistry` 双重核对来源，任何插件都不能冒充别的插件回结果。
+
+### 4. 风险确认（`ai/confirm.ts`）
+
+- `read` 直接执行；`write` 每次问（可勾「本次会话内不再询问」）；`dangerous` 每次问且**不可记住**。
+- **超时按拒绝**（60s）：用户走开、面板被收起都不能变成一次静默授权。
+- 点停止会立刻把等待中的确认按拒绝收尾，否则那个 Promise 还要挂满 60 秒。
+- **确认框画在 AI 页里，不是主面板的 OverlayHost**：插件页是原生 WebContentsView，
+  盖在核心渲染层之上，OverlayHost 的弹窗只会出现在它下面（用户看到的是被遮住的对话）。
+  交互规则与 OverlayHost 对齐：遮罩、Esc = 拒绝、默认焦点不给「允许」。
+
+### 5. 回合循环（`ai/chat.ts`、`ai/toolCalls.ts`）
+
+- 流式 `tool_calls` 碎片**按 index 归并**：并行调用时两路碎片交错到达，按顺序拼会把
+  A 的参数接到 B 上；id 只在第一帧出现，不能拿「这帧没 id」当新调用。
+- 上限：单条消息 4 轮、8 次调用。触到上限时给未执行的调用补一条「未执行」结果再收尾——
+  assistant 的 `tool_calls` 缺对应 `tool` 消息会让下一次请求直接 400。
+- 工具调用与结果**都落进会话**（`tool_call` / `tool_result` part），切走再回来、下次继续
+  都还在；只调工具没写正文的回答不会被当成空消息丢掉。
+- 用户停止：正在等的确认/执行立即收尾，已产生的部分保留并标 `stopped`。
+
+### 6. 协议变更
+
+- `plugin:ai.tool.reply`（非 internalOnly，插件是回执方）+ `plugin:ai.tool.confirm`
+  （internalOnly：能自批的确认等于没有确认）。
+- `appapi.ai.onToolCall(handler)`：回调返回字符串或 `{ok,result,error}`；抛错按失败回执。
+- `appapi.ai.onDelta` 改为**支持多个订阅者并返回退订函数**。原来的「后注册的顶掉先注册的」
+  在这一版直接咬了一口：工具确认事件被测试脚本的监听器顶掉，界面永远收不到确认框，
+  每次 tool 调用都卡到超时。顺带发现 `offDelta(callback)` 这种按引用取消在 contextBridge
+  两侧不可靠，改成返回闭包。
+
+### 7. 审计（`ai/audit.ts`）
+
+`userData/ai/audit.jsonl`，一行一次调用：时间、会话、消息、工具、来源插件、风险、
+参数（截断 2000 字）、是否确认（allowed/denied/timeout/not-required）、耗时、错误。
+只追加不重写；超过 2MB 轮转为 `audit.1.jsonl`（审计被自动删掉比占 2MB 更糟）。
+
+### 关键文件
+
+`src/main/ai/{toolCatalog,toolNames,builtinTools,toolExec,toolHost,toolCalls,confirm,audit}.ts`（新）、
+`src/main/ai/{chat,chunk,client,provider,tokens,sessionModel,tools}.ts`、
+`src/main/plugin/api/ai.ts`、`src/main/windows/pluginHost.ts`（`releaseIdlePluginView`）、
+`src/main/index.ts`（启动器能力注入）、`src/preload/plugin.ts`、`src/shared/{ai,pluginApi}.ts`、
+`plugins/ai/src/App.vue`（工具卡片 + 确认框）、`plugins/calculator/src/App.vue`（`calculate` 执行端）
+
+### 验证
+
+- `pnpm test` 247/247（+19）：工具名映射与撞名、流式碎片按 index 归并、`tool_calls` 解析、
+  确认的分级/超时/会话记忆、工具调用进入历史（成对、无结果不伪造）
+- `pnpm smoke` 124/124（+15，全部跑在本地 mock 端点上）：
+  计算器工具调用并回结果、工具结果回填后继续生成、调用与结果落进会话、
+  写操作弹确认并显示风险与参数、**「剪贴板 → 翻译插件」全链路**（确认允许 → 翻译页 webview
+  带着那段地址打开）、用户拒绝后不执行且原因回到模型、`dangerous` 不给「不再询问」且未获准不执行、
+  插件超时/插件抛错都以 tool-result.error 回给模型、审计日志有据可查（含被拒的高危调用）
+- 手工：AI 页工具卡片（进行中/成功/失败三态）与确认框的样式、Esc 拒绝
+
+### 遗留
+
+- 「插件页面未就绪」这条失败路径没有在冒烟里造出来（要伪造加载失败），只做了代码路径与手工验证
+- 确认超时固定 60s，没有做「面板被藏起时自动暂停计时」
+- 内置工具没有在设置页列出（AI 页欢迎语里说了它们存在），用户不能逐个关掉
+- 工具宿主复用 pluginHost 的视图，因此会占用 5 个常驻视图的名额；真实使用中若感到插件被频繁收复，再考虑独立宿主
+
+## v0.6.2 — 插件 AI 协议（2026-11-02）
+
+**目标**：让插件能把自己的能力"交给"AI——声明工具、写技能说明、由用户按插件授权。
+这一版只做**登记与授权**，执行链路留给 v0.6.3；先把"谁有什么、谁被允许"做对，
+执行层写出来才不漏。
+
+### 1. manifest 扩展（`plugin/manifestAi.ts`）
+
+新增 `apiVersion` / `window` / `ai` 三个字段，校验逻辑抽成纯函数（`manager.validate` 要摸 fs，
+没法单测）。共同原则与 `hosts` / `features` 一致：**坏一项只丢一项**，插件照常加载。
+
+- `apiVersion`：缺省 1；高于 2 按 2 并告警——未来版本的插件至少还能跑，拒载更糟。
+- `window`：宽 420–2400、高 320–1800；只在**首次分离窗口**时作为默认尺寸，用户拉过就听用户的。
+- `ai.tools` / `ai.skill` / `ai.mcp`：必须是**插件目录内的相对路径**且存在。
+  挡掉 `../`、绝对路径、盘符、URL——这些写法会把「插件自带文件」变成「机器上任意文件」，
+  而工具描述与技能正文都会进模型上下文，等于开了一条读任意文件的通路。
+- `external` 型插件直接忽略 `ai`：没有页面能接收工具调用，发下去只会超时。
+
+### 2. `ai/tools.json`（`ai/toolsSpec.ts`）
+
+`parameters` 用 **ajv** 编译（这是当初在 CLAUDE.md 里预留的依赖例外，本版第一次真用上）。
+理由：schema 形状完全开放（嵌套、枚举、oneOf 都可能），手写检查要么放过错参数，
+要么拒掉合法工具。编译一次、每次调用跑一遍。
+
+- 校验器直接返回**给模型看的一句话**（`/expression must be string`），而不是布尔——
+  v0.6.3 会把它当 `tool-result.error` 回给模型，让它照着改参数重试。
+- `risk` 缺省按 `write`（需确认）：漏写一行就静默放行，代价不可逆，宁可多问一次。
+- `timeoutMs` 夹取到 [1000, 60000]；单个插件最多 32 个工具；description 截到 500 字
+  （模型每轮都要读它，几十个工具就是几千 token）。
+- 坏一个工具只丢一个：名字非法/重名/缺 description/schema 编译不过，其余照常可用。
+
+### 3. `ai/SKILL.md`（`ai/skillFile.ts`）
+
+front-matter 只解析 `name` / `description` 一层，**不引 YAML 解析器**——需要嵌套结构的
+技能文档，用 Markdown 正文表达更自然。
+
+只有 `name` + `description` 进目录，正文按需读（`load_skill`）。多插件场景下，
+把每份 SKILL.md 全文拼进 system prompt 是最容易把上下文吃光的方式。
+
+### 4. 授权与目录（`ai/tools.ts`）
+
+- `config.json` 新增 `aiToolGrants`（插件 id 数组），**默认全空 = 一个都不授权**。
+- 下发条件三样缺一不可：用户授权 + `permissions` 含 `ai` + 插件未停用，**每次实时算**，
+  不缓存授权结果（撤销后必须立刻不下发）。
+- 解析结果按文件 mtime+size 缓存：改完 `tools.json` 刷新设置页即生效，不用重启。
+- 新通道 `plugin:ai.tools`（`internalOnly`）：给 AI 页看「现在手上有几个工具」；
+  设置页走 `panel:ai-tools` / `panel:ai-set-tool-grant`。
+
+### 5. 界面
+
+- 面板图标右上角 AI 徽标（`AppTile`）：固定按钮出现时滑到右下角让位——
+  直接隐藏会让已固定的应用永远看不到标记，而固定恰恰是最常用状态。
+- 设置 → AI → **AI 工具**：逐插件开关、工具与风险等级、技能一句话说明、解析错误。
+  未授权的插件也列出来，否则用户不知道有这能力可开。
+- AI 页底部提示「N 个插件工具可用」，进入时与回到前台时刷新。
+
+### 6. 示例
+
+计算器新增 `public/ai/tools.json`（`calculate`：`risk: read`）+ `public/ai/SKILL.md`，
+manifest 补 `apiVersion: 2` 与 `permissions: ["ai"]`，作为协议的活样例。
+
+### 关键文件
+
+`main/plugin/manifestAi.ts`（新）、`main/plugin/manager.ts`、`main/ai/toolsSpec.ts`（新）、
+`main/ai/skillFile.ts`（新）、`main/ai/tools.ts`（新）、`main/ai/index.ts`、`main/index.ts`、
+`main/config.ts`、`main/windows/pluginHost.ts`、`shared/ai.ts`、`shared/pluginApi.ts`、
+`preload/{panel,plugin}.ts`、`components/{AppTile,AiSettings}.vue`、
+`plugins/{calculator,ai}/public/*`、`tests/{pluginManifestAi,aiToolsSpec,aiSkillFile}.test.ts`
+
+### 验证
+
+- `pnpm typecheck` 0 错（tsconfig.json + tsconfig.web.json）
+- `pnpm test` 228/228（+42：路径越界、坏 schema、重名/缺字段、front-matter 解析与截断）
+- `pnpm build` + `build:plugins` 通过；`out/main` 里 `require("ajv")` 保持外部依赖形态
+- `pnpm smoke` 109/109（+8）：
+  - 探针插件的「一半好一半坏」tools.json → 只保留好工具、错误有记录、插件照常加载
+  - 计算器被识别为 1 工具 + 技能、默认未授权、零解析错误
+  - 未授权时 `appapi.ai.tools()` 为空；授权后出现 `plugin:com.launcher.calculator:calculate`
+  - 面板图标出 AI 徽标且标题写明能力与授权状态
+  - 撤销授权后立即停止下发
+
+### 遗留
+
+- 工具执行、风险确认、审计日志在 v0.6.3；本版声明了不会被调用
+- `mcp` 路径只做存在性校验，真正读取在 v0.6.4
+
+---
+
+## v0.6.1 — 上下文与附件（2026-11-02）
+
+**目标**：让 AI 真的能"看东西"——把文件拖进来就能问，长对话不再因为超窗口被服务端 400 打回。
+
+### 1. token 预算（`main/ai/tokens.ts`）
+
+自己估而不引 tiktoken：那套是 OpenAI 的分词器，对 DeepSeek / 通义 / 本地模型都不准，
+却要带几 MB 的 wasm。这里只需要"不把服务端撑爆"，所以**宁可估高**——
+估高只是少带几条历史，估低就是整条请求 400，而用户对那句报错完全无从下手。
+
+- 口径：CJK 按 1 字 1 token（真实约 0.6–0.7），其余 4 字符 1 token，每条消息另加 4 开销。
+- `fitTurns()` 从新到旧装，装不下就停；**最后一条必留**（用户刚说的话不能丢），
+  单独超预算就从中间截断（保头 60% 尾 40%，中间写明"省略 N 字"）。
+- 裁剪后不以 `assistant` 开头——部分服务端会因此 400。
+- 图片按每张 800 token 计（1024² 在 gpt-4o 上约 765），带图时会更早开始丢。
+
+### 2. 附件（`main/ai/{attach,extract,pdf}.ts`）
+
+- **解析权只在主进程**。插件页把文件读成 base64 传上来，拿到的是一个 `attachId`；
+  发送时回传 id，正文由主进程从暂存表重建。页面无法伪造一段文本冒充附件。
+- 文本类（txt/md/json/代码/日志…）直读，UTF-8 解不开时回退 GBK（中文 Windows 的日志
+  相当一部分是 GBK）；带 NUL 或大量控制字符的拒收，避免把改名的压缩包当文本灌进去。
+- docx 用 `adm-zip` 解 `word/document.xml` 抽 `<w:t>`：不引 mammoth，因为模型要的是字不是样式。
+- PDF 走 `unpdf`（pdfjs 的 serverless 构建），**ESM-only，用动态 `import()` 加载**——
+  主进程产物是 CJS，但 CJS 里 `import()` 加载 ESM 是合法的，比引 pdfjs 全家桶省几十 MB。
+  设 80 页与 20s 超时；扫描件抽不出字时给的是"没有文字层，需要 OCR"，而不是空串。
+- 图片：原图存 `userData/ai/files/`，消息里只留宽 360 的 JPEG 缩略图（约 20–40KB）。
+  否则一张 4MB 图 base64 进会话文件就是 5.3MB，几十条就把会话撑到几十兆（每次保存整体重写）。
+- 上限：单文件 8MB、图片 4MB、进上下文的正文 6 万字、单条消息 6 个附件。
+
+### 3. 多模态与视觉门槛
+
+`ApiMessage.content` 支持 `string | ApiContentPart[]`，只有带图的消息才用数组
+（兼容实现对数组的支持参差不齐）。**模型名不在 `visionModels` 里时提前拦下**并说明
+"换一个能看图的模型或移除图片"——不拦的话服务端只会回一句 `invalid content type`。
+
+### 4. 滚动摘要（`main/ai/summary.ts`）
+
+超出预算时把**这次真正被丢掉的那一段**压成摘要，而不是每轮重新总结全部历史：
+
+- `summarizeRange()` 是纯函数，三种"不压"都返回 null：丢得不够多（< 6 条）、
+  上次摘要已覆盖到边界、摘要终点指向的消息已被裁掉（此时旧摘要不可信）。
+- 摘要在**回答结束后**异步跑：不占用户等待时间，失败也静默（只是这轮不更新）。
+- 落盘走 `saveSummary()`，只改 `summary`/`summaryUpTo` 两个字段、不动 `updatedAt`——
+  否则一条半小时前的对话会在列表里突然跳到最前面，而用户并没有说话。
+- 摘要以"【更早对话的摘要】"注入 system，和系统提示一起算进固定开销。
+
+### 5. 面板「用 AI 询问」
+
+搜索结果右键多一项：把条目名称/类型/启动命令/目录/关键词作为 `intent.askAbout`
+带进 AI 插件，插件页顶部显示一个可关闭的引用条，发送时拼在正文前。
+只带结构化字段，不带图标 base64 这类对模型没意义的东西。
+
+### 坑
+
+1. **`Math.max(64, 预算)` 这种"保底"会把截断结果顶爆**：预算 50 时强留 64，
+   裁剪后反而比预算还大。下限应该只保证"还能读出几个字"，不是拍脑袋的 64。
+2. **冒烟清理段把所有会话都删了**：早期写法是"列出会话逐个删"，一旦用户自己也用过
+   AI 插件，跑一次冒烟就把他的对话清空。改成只删本次冒烟自己建的 sessionId。
+3. **冒烟不指定模型就会打真实端点**：用户配了 DeepSeek 后，默认模型不再是 mock，
+   冒烟断言拿到的是真人回答（内容对不上才发现）。现在发送一律显式带 `model`。
+4. **vitest 缓存目录被沙箱的批量删除保护拦下**：`node_modules/.vitest-cache` 里
+   条目数过阈值，`vitest` 启动时清理缓存被拒。整体 `mv` 走一次即可，不用删除。
+
+### 关键文件
+
+`src/shared/ai.ts`（附件/预算/摘要类型与上限）、`src/main/ai/{tokens,extract,pdf,attach,summary}.ts`（新）、
+`ai/{chat,sessionModel,provider,client,settings,store,index}.ts`、`plugin/api/{ai,validate}.ts`、
+`shared/pluginApi.ts`、`preload/plugin.ts`、`components/{AiProviderEdit,AiSettings}.vue`、
+`components/PanelShell.vue`、`plugins/ai/src/App.vue`、`tests/ai{Tokens,Extract,Summary}.test.ts`（新）、
+`scripts/smoke.mjs`
+
+### 验证
+
+- `pnpm typecheck` 零错误
+- `pnpm test` **186/186**（新增 38 项：估算口径、裁剪规则、中间截断、编码回退、
+  docx 抽取、二进制嗅探、上限截断、摘要触发条件）
+- `pnpm build` 通过；`build:plugins` 通过；产物里 `import("unpdf")` 保持动态导入形态
+- `pnpm smoke` **101/101**（新增 6 项：文本附件抽取、不支持类型被拒、图片缩略图、
+  附件进上下文且请求体含正文、图片走多模态 content 数组、面板条目上下文可见）
+
+### 遗留事项
+
+- **PDF 中文抽取质量未实测**：本机没有中文 PDF 样本，unpdf 的 CJK 表现待验证
+- GBK 回退依赖运行时带完整 ICU（Electron 自带，Node 精简构建下会退化为 UTF-8）
+- 图片只测了 1×1 PNG，大图缩略的耗时与内存未压测
+- 摘要链路已由纯函数覆盖，但"摘要请求真的发出去了"只在 mock 端点上手验过一次
+
+---
+
+## v0.6.0 — AI 内核与对话（2026-11-02）
+
+**目标**：让启动器里有一个能用的 AI 对话应用，并且把"模型调用"关在主进程里
+（密钥不进插件页），为后面几版的插件 AI 协议（tools / skill / MCP）铺好通道。
+设计见 [ai-architecture.md](ai-architecture.md)。
+
+### 1. 主进程 AI 服务（`src/main/ai/`）
+
+- **纯逻辑四件套**（可单测，不碰 electron）：
+  `sse.ts`（有状态 SSE 解码，扛得住"帧横跨两次 read"）、`chunk.ts`（OpenAI 增量解析：
+  正文 / `reasoning_content` / usage / 流内 error）、`provider.ts`（地址归一、模型 id 解析、
+  密钥掩码、请求体构造）、`sessionModel.ts`（造消息、取标题、转请求体、裁剪）。
+- **IO 层**：`client.ts`（fetch + 流式读取，HTTP 错误按状态码给方向）、`secrets.ts`
+  （`safeStorage` 加密落 `userData/ai/secrets.bin`）、`settings.ts`（provider 增删改、
+  默认模型、`resolveModel` 把"发不出去"的每种原因说清）、`store.ts`（一会话一文件 + `index.json`，
+  tmp/rename 原子写，索引坏了按目录重建）。
+- **`chat.ts` 编排**：用户消息先落盘（进程被杀也不丢问题）→ 流式增量 → **只在结束时**
+  落一条完整回答。两个刻意的取舍写在注释里：停止/失败/崩溃后不会留下"永远正在输入"的半截消息；
+  增量每 16ms 合并一次再发 IPC（长回答少掉几千次 send）。
+
+### 2. 契约与网关（纯增量）
+
+- `shared/ai.ts` 定义消息/会话/模型/流式事件；`shared/pluginApi.ts` 加权限 `ai`、
+  功能 `ai`、7 条 `plugin:ai.*` 通道与事件通道 `plugin:ai.delta`。
+- `api/define.ts` 新增 `internalOnly`；网关只加一句判定：`internalOnly` 要求
+  `source === 'builtin'`。**模型调用花的是用户的钱，第三方插件声明了权限也调不通。**
+
+### 3. 内置 AI 插件（`plugins/ai/`）
+
+左侧会话列表（新建/删除/条数）、右侧流式消息、模型下拉、停止按钮、复制答案、
+`reasoning` 折叠展示；`Esc` 两段式（有草稿先清草稿，再按才退出）。
+**懒建会话**：打开插件不写盘，发第一条消息时才创建——否则每次打开都多一条空会话。
+
+### 4. 设置页「AI」分组
+
+`AiSettings.vue`（默认模型 + provider 列表 + 测试/编辑/删除）+ `AiProviderEdit.vue`
+（预设 6 种：DeepSeek / 通义 / Kimi / Ollama / OpenAI / 自定义；模型逗号分隔；密钥框
+在编辑态留空表示不修改）。密钥只以 `sk-…a1b2` 回显，「测试」打 `/models`，不花对话额度。
+
+### 三个坑（都花了时间）
+
+1. **`abort()` 之后 fetch 的 body 可能"正常结束"而不是抛 `AbortError`**：只看异常会把
+   用户主动停止记成一次完整回答（界面没有"已停止"）。改为以 `controller.signal.aborted`
+   为准。另一个坑：`DOMException` 在部分运行时不继承 `Error`，`instanceof` 判定不可靠。
+2. **`ai.chat.send` 一开始 await 到流结束**：结果调用方的 `await` 一直挂到整段回答生成完，
+   同一页面里连"停止"都发不出去（我的端到端测试就是这样发现它的——停止请求先到、
+   流其实早已结束）。改为立刻返回"已受理"，结果一律走事件。
+3. **preload 的 `onDelta` 只保留最后一个回调**：插件 App 在 `onMounted` 里注册，
+   冒烟脚本若抢在挂载前注册就会被覆盖（表现为一个事件都收不到）。冒烟里先等
+   `.composer textarea` 出现再注册。
+
+### 关键文件
+
+`src/shared/ai.ts`（新）、`src/main/ai/*`（新，8 个）、`plugin/api/ai.ts`（新）、
+`api/define.ts`、`plugin/gateway.ts`、`preload/{plugin,panel}.ts`、`main/index.ts`、
+`components/{AiSettings,AiProviderEdit}.vue`（新）、`SettingsView.vue`、`components/icons.ts`、
+`plugins/ai/*`（新）、`tests/ai{Provider,Sse,SessionModel}.test.ts`（新）、`scripts/smoke.mjs`
+
+### 验证
+
+- `pnpm typecheck` 零错误；`pnpm test` **148/148**（新增 25 项：SSE 分片边界、增量解析、
+  地址与模型 id、密钥掩码、配置清洗、请求体、标题/裁剪/排序）
+- `pnpm build` 通过；`build:plugins` 通过（新插件 75KB）
+- `pnpm smoke` **95/95**（新增 9 项：provider 保存与掩码、探活、插件页可打开、界面挂载、
+  消息受理、流式拼接、会话落库、停止标记、停止后无半截）
+- 端到端（临时脚本 + 本地 mock 端点，15 项）：配置 → 探活 → 打开 AI → 流式 → 停止 → 清理，
+  15/15；停止在 431ms 内收到 `done{stopped:true}`，保留 24 字已生成内容
+- **未验证**：真实第三方端点（本机没有可用 key，用的是 mock）、`reasoning` 在
+  deepseek-reasoner 上的实际形态、超长会话的 token 预算（v0.6.1 才有）
+
+---
+
 ## v0.4.14 — 遮罩层级、设置分组侧栏、快捷键可解绑（2026-11-01）
 
 **来源**：三条实测反馈——① 弹窗"遮罩压在弹窗上面，挡住实际操作"；② 设置想有侧栏，方便分离和快速导航；

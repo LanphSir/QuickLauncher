@@ -2,6 +2,9 @@
 
 一个全局快捷键唤起的插件化桌面工具面板（类 uTools），Windows 优先。
 
+> 本文只写**已实现**的架构。AI 应用已在 v0.6.0 落地（见「AI 服务与对话」），
+> 后续版本（插件 AI 工具 / MCP）的设计见 [ai-architecture.md](ai-architecture.md)，落地后回写本文。
+
 ## 技术栈
 
 | 层 | 选型 |
@@ -486,7 +489,7 @@ manifest 里的 `hotkey` 只是**建议值**（设置页显示成可点的小标
 ## 设置页分组（v0.4.14）
 
 设置卡片涨到 6 张，一屏放不下、找一项得滚半天。改成「左侧分组 + 右侧滚动」：
-快捷键 / 面板 / 应用 / 关于。
+快捷键 / 面板 / AI / 应用 / 关于（AI 组为 v0.6.0 新增）。
 
 - 分组只是 `v-if` 切换，不拆子组件——各卡片共享同一份 `config` 与 `store`，
   拆出去要传一堆 props 或再引 store，收益不抵成本。
@@ -494,17 +497,139 @@ manifest 里的 `hotkey` 只是**建议值**（设置页显示成可点的小标
 - 切分组要 `scrollTo(0, 0)`：上一个分组滚到一半，切过去会停在空白处。
 - 唤起键那一行在 520px（面板最小宽度）下会换行，不换行时按钮会压在按键标签上。
 
+## AI 服务与对话（v0.6.0）
+
+模型调用全部发生在主进程（`src/main/ai/`），插件页只做界面。这样密钥不会出现在任何
+插件上下文里，SSE 流式也不必穿过 `net.request` 那套"整包返回"的通道。
+
+### 分层
+
+| 层 | 文件 | 职责 |
+|---|---|---|
+| 纯逻辑 | `sse.ts` `chunk.ts` `provider.ts` `sessionModel.ts` `tokens.ts` | SSE 解码、增量解析、地址/模型 id、消息转换、token 估算与裁剪（可单测） |
+| IO | `client.ts` `secrets.ts` `settings.ts` `store.ts` | fetch 流式、密钥加密、provider 配置、会话持久化 |
+| 附件 | `extract.ts` `pdf.ts` `attach.ts` | 文本/docx/PDF 抽取、图片缩略、暂存表（解析权只在主进程） |
+| 编排 | `chat.ts` `summary.ts` | 一条消息：落盘 → 预算裁剪 → 流式 → 结束时落完整回答 → 异步摘要 |
+| 通道 | `plugin/api/ai.ts` | 9 条 `plugin:ai.*` + 事件 `plugin:ai.delta` |
+| 界面 | `plugins/ai`（内置插件）+ 设置页「AI」组 | 会话列表、消息流、模型切换、停止、附件 |
+
+### `internalOnly`：谁能花用户的钱
+
+`api/define.ts` 的通道定义新增 `internalOnly`，网关只加一句：
+`internalOnly && rec.source !== 'builtin'` 就拒绝。模型对话通道全部标记——
+第三方插件声明了 `ai` 权限也调不通。这比"登记一份插件 id 白名单"更稳：
+白名单会随插件改名失效，`source` 是扫描时就定死的。
+
+### 两个关于"停止"的坑
+
+1. **`abort()` 之后 fetch 的 body 可能只是正常结束**（不抛 `AbortError`），
+   所以判停必须看 `controller.signal.aborted`，不能只看异常。另外 `DOMException`
+   在部分运行时不继承 `Error`，`instanceof` 判定同样不可靠。
+2. **`ai.chat.send` 必须立刻返回**：早期实现 await 到流结束，导致同一页面里
+   `await send()` 的这段时间发不出"停止"。现在它只返回"已受理"，结果一律走事件流。
+
+### 落盘策略
+
+- 用户消息先写盘，回答**只在结束时**写：中断/崩溃不会留下一条"永远正在输入"的半截消息；
+  用户主动停止时回答照样落盘，但带 `stopped: true`（不是失败）。
+- 一个会话一个文件（`ai/sessions/<id>.json`）+ `index.json`：索引坏了按目录重建，
+  数据本身不丢；超过 `maxSessions` 从最旧删。
+- 增量每 16ms 合并一次再发 IPC，长回答从几千次 `send` 降到几十次。
+
+### 密钥
+
+`safeStorage`（Windows DPAPI）加密后写 `ai/secrets.bin`，配置里只存引用与掩码。
+系统不支持加密时**拒绝保存**并说明原因，不退回明文。换机器后解不开就当作没配，
+让用户重填，而不是每次请求都报错。
+
+### 上下文预算（v0.6.1）
+
+从新到旧装，装不下就停；**最后一条必留**，单独超预算就从中间截断（保头尾、标注省略字数）；
+裁剪后不以 `assistant` 开头（部分服务端会 400）。
+
+- 估算口径：CJK 1 字 1 token，其余 4 字符 1 token，每条消息 +4。**故意偏高估**——
+  估高只是少带几条历史，估低就是整条请求 400，而用户对那句报错无从下手。
+- 预算 = provider 的 `contextWindow`（未填用全局默认 32768）− 输出预留 4096 − system/摘要固定开销。
+- 图片按每张 800 token 计，因此带图时会明显更早开始丢历史。
+
+### 附件（v0.6.1）
+
+```
+渲染层 File ──base64──▶ plugin:ai.attach.bytes ──▶ attach.ts（判定 + 抽取 + 落盘）
+                                                        │
+                                        attachId ◀──────┘（暂存 30 分钟）
+发送：ai.chat.send({ attachIds })  ──▶ 从暂存表重建 part ──▶ 拼进 user message
+```
+
+- **解析权只在主进程**：页面拿到的是 `attachId`，正文由主进程重建，无法伪造附件内容。
+- 图片原图存 `ai/files/`，消息里只留 360px JPEG 缩略图——否则一张 4MB 图 base64 进会话
+  就是 5.3MB，几十条就把会话文件撑到几十兆（每次保存整体重写）。
+- PDF 用 `unpdf`（pdfjs serverless 构建），ESM-only 故走动态 `import()`；限 80 页 / 20s。
+- 模型不在 `visionModels` 里时带图会被提前拦下，而不是等服务端回一句看不懂的错。
+
+### 滚动摘要（v0.6.1）
+
+只压「这次真正被丢掉的那一段」，上一轮摘要作为输入一起重写（滚雪球），而不是每轮重算全部历史。
+触发、范围、跳过条件由 `summarizeRange()` 纯函数决定；摘要在回答**结束之后**异步跑，
+失败静默；落盘走 `saveSummary()`，只改 `summary`/`summaryUpTo`，**不动 `updatedAt`**——
+否则一条半小时前的对话会在列表里跳到最前，而用户并没有说话。
+
+### 插件 AI 协议（v0.6.2）
+
+manifest 新增三个字段，全部「坏一项丢一项」，插件本体不受影响：
+
+| 字段 | 校验 | 坏掉的后果 |
+|---|---|---|
+| `apiVersion` | 数字，缺省 1，高于 2 按 2 并告警 | 只影响记录，不拒载 |
+| `window` | 宽 420–2400 / 高 320–1800 的整数 | 回到默认 860×640 |
+| `ai.tools` / `ai.skill` / `ai.mcp` | 插件目录内相对路径且存在 | 只丢该子能力 |
+
+路径校验挡掉 `../`、绝对路径、盘符与 URL：这些写法会把「插件自带文件」变成
+「机器上任意文件」，而工具描述与技能正文都会进模型上下文，等于开了一条读任意文件的路。
+`external` 型插件直接忽略 `ai` 段——它没有页面能接收工具调用，发下去只会超时。
+
+```
+tools.json ──parseToolsSpec（纯函数 + ajv）──▶ AiToolSpec[] + validators
+                                                   │
+SKILL.md  ──parseSkillMd（front-matter）──▶ name/description + body（按需读）
+                                                   │
+                        tools.ts（目录 + 授权）──▶ grantedTools() ──▶ 模型
+```
+
+- **参数用 ajv 校验**：`parameters` 是插件作者写的 JSON Schema，形状完全开放，手写检查
+  只能覆盖一小撮。编译一次、每次调用跑一遍；校验器直接返回「给模型看的原因」
+  （`/expression must be string`），v0.6.3 会把它当作 `tool-result.error` 回给模型。
+- **坏一个工具只丢一个**：名字非法、缺 description、schema 编译不过都只影响自己，
+  错误留在 `AiToolPluginView.errors` 里由设置页展示。
+- **SKILL.md 渐进披露**：只有 `name` + `description` 进目录，正文等模型需要时再读。
+  十几个插件都声明技能也只占几百 token，而不是把几万字说明书塞进 system prompt。
+- **授权按插件、默认全关**：`config.json` 的 `aiToolGrants` 存插件 id 数组。
+  下发前实时计算（授权 + `permissions` 含 `ai` + 插件未停用），不缓存授权结果——
+  撤销后必须立刻不下发，否则「我刚关掉它怎么还在用」无法解释。
+- **缓存按文件指纹失效**：`tools.json` / `SKILL.md` 的 mtime+size 变了才重解析，
+  改完文件刷新设置页即可，不用重启。
+- 面板图标右上角出 AI 徽标（`.ai-badge`），固定按钮出现时徽标滑到右下角让位；
+  徽标表达的是「这个插件支持 AI」，未授权时标题里会写明。
+
+本版只做登记与授权，**执行链路在 v0.6.3**（`plugin:ai.toolCall` 事件 + `tool-result` 回传 +
+风险分级确认 + 审计）。现在声明工具不会被突然调用。
+
 ## 数据与配置
 
 ```
 <userData>/                       %APPDATA%/quick-launcher/
-├─ config.json                    全局配置（hotkey/autostart/pinnedIds/pluginHotkeys）
+├─ config.json                    全局配置（hotkey/autostart/pinnedIds/pluginHotkeys/aiToolGrants）
 ├─ shortcuts.json                 自定义外部应用（schemaVersion + items；可备份/手改）
 ├─ shortcut-icons.json            自定义应用的图标缓存（按 id + 指纹）
 ├─ shortcuts/icons/<id>.<ext>     用户选的自定义图标（复制进 userData）
 ├─ data/<pluginId>/shards/*.json  各插件独立数据（一 key 一片）
 ├─ data/<pluginId>/docs/          各插件文档库（documents API，手动拖文件也可）
 ├─ search/<pluginId>.json         插件推送的搜索条目（重启后仍可搜）
+├─ ai/config.json                 AI provider 列表与默认模型（不含密钥）
+├─ ai/secrets.bin                 API Key（safeStorage 加密，按 ref 索引）
+├─ ai/files/<id>.<ext>            图片附件原图（消息里只存缩略图 + 文件名）
+├─ ai/sessions/<id>.json          AI 会话（一会话一文件，正文含滚动摘要）
+└─ ai/sessions/index.json         会话列表索引（损坏可按目录重建）
 ```
 
 ## 构建

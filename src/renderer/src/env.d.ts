@@ -34,6 +34,8 @@ interface PluginSummary {
   hotkeySuggestion?: string
   /** 快捷键当前没生效的原因（冲突/被占用）；空表示正常或未设置 */
   hotkeyError?: string
+  /** AI 能力摘要：有它就在图标右上角出 AI 徽标（tools 为已声明的工具数） */
+  ai?: { tools: number; skill: boolean; granted: boolean }
 }
 
 /** 自定义外部应用：存在 userData/shortcuts.json，扫描时注入插件表（source='shortcut'） */
@@ -88,6 +90,78 @@ interface SearchHit {
   icon: string | null
 }
 
+/** AI：设置页看到的 provider（永远不含明文密钥，只有掩码与"是否已配"） */
+interface AiProviderView {
+  id: string
+  presetId: string
+  name: string
+  baseURL: string
+  models: string[]
+  hasKey: boolean
+  apiKeyHint: string
+  keyless: boolean
+  contextWindow: number
+  visionModels: string[]
+}
+
+interface AiPresetView {
+  id: string
+  name: string
+  baseURL: string
+  models: string[]
+  keyless: boolean
+  hint?: string
+  contextWindow?: number
+  visionModels?: string[]
+}
+
+interface AiSettingsView {
+  providers: AiProviderView[]
+  defaultModel: string
+  presets: AiPresetView[]
+}
+
+interface AiProviderSaveResult {
+  ok: boolean
+  message?: string
+  settings?: AiSettingsView
+}
+
+/** 工具风险：read 自动放行/ write 需确认 / dangerous 每次确认 */
+type AiToolRiskView = 'read' | 'write' | 'dangerous'
+
+/** 设置 → AI → AI 工具：一行 = 一个声明了 AI 能力的插件 */
+interface AiToolPluginView {
+  pluginId: string
+  pluginName: string
+  disabled: boolean
+  granted: boolean
+  tools: { name: string; title: string; risk: AiToolRiskView }[]
+  skill?: { name: string; description: string }
+  errors: string[]
+}
+
+/**
+ * 设置 → AI → MCP 服务：一行 = 一个插件声明的 MCP server。
+ * 与工具不同，这些条目要靠用户看完 argv 后**逐条**批准，命令改了要重新批。
+ */
+interface AiMcpServerView {
+  pluginId: string
+  pluginName: string
+  server: string
+  commandLine: string
+  command: string
+  args: string[]
+  envKeys: string[]
+  cwd: string
+  timeoutMs: number
+  state: 'pending' | 'approved' | 'rejected' | 'stale' | 'disabled'
+  toolCount: number
+  running: boolean
+  error?: string
+  errors: string[]
+}
+
 interface PanelApi {
   getPlugins(): Promise<PluginSummary[]>
   openPlugin(
@@ -114,6 +188,31 @@ interface PanelApi {
   /** 浏览本地文件挑一个可执行文件（取消时 canceled=true） */
   pickCommand(): Promise<{ ok: boolean; canceled?: boolean; path?: string; message?: string }>
   clearPluginData(id: string): Promise<{ ok: boolean }>
+  /** AI：provider 列表（密钥只以掩码回显）与默认模型 */
+  aiGetSettings(): Promise<AiSettingsView>
+  aiSaveProvider(input: {
+    id?: string
+    presetId?: string
+    name: string
+    baseURL: string
+    models: string[]
+    apiKey?: string
+    keyless?: boolean
+    contextWindow?: number
+    visionModels?: string[]
+  }): Promise<AiProviderSaveResult>
+  aiDeleteProvider(id: string): Promise<AiProviderSaveResult>
+  /** 探活：GET /models，同时验证地址与密钥 */
+  aiTestProvider(id: string): Promise<{ ok: boolean; message?: string; models?: string[] }>
+  aiSetDefaultModel(id: string): Promise<AiProviderSaveResult>
+  /** AI 工具目录（v0.6.2）：每个声明了 AI 能力的插件一行，含授权开关与解析错误 */
+  aiTools(): Promise<AiToolPluginView[]>
+  aiSetToolGrant(pluginId: string, granted: boolean): Promise<{ ok: boolean; message?: string }>
+  /** MCP 服务（v0.6.4）：列出声明的命令；决策会落盘并把指纹绑到当前命令 */
+  aiMcpServers(): Promise<AiMcpServerView[]>
+  aiMcpDecision(pluginId: string, server: string, allow: boolean): Promise<{ ok: boolean; message?: string }>
+  /** 崩溃停用后重新连一次（清掉本会话的停用标记） */
+  aiMcpRetry(pluginId: string, server: string): Promise<{ ok: boolean; message?: string }>
   /** 自定义外部应用（设置 → 外部应用） */
   getShortcuts(): Promise<ShortcutEntry[]>
   getShortcut(id: string): Promise<ShortcutEntry | null>

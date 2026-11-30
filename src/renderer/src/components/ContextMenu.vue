@@ -1,105 +1,72 @@
-<script setup lang="ts">
-import type { CSSProperties } from 'vue'
-import AppIcon from './AppIcon.vue'
+<script lang="ts">
+/**
+ * 宿主侧的浮层菜单——只是 `src/shared/ui/PopMenu.vue` 的适配层。
+ *
+ * 定位、翻转、键盘移动、分隔线、危险色这些全在共享组件里，宿主这边只做两件映射：
+ * 图标名 → path 数据（宿主的图标库比插件大得多），`action` → `pick(key)`。
+ * 以前这里有一份完整实现，和插件页那份各修各的 bug（Esc 连锁、翻转到错误方向），
+ * 合并成一份之后只有一处需要维护。
+ */
 import type { IconName } from './icons'
 
 export interface ContextMenuItem {
   key: string
-  label: string
+  label?: string
   icon?: IconName
   danger?: boolean
-  action: () => void
+  /** 右侧灰色提示，比如 Enter、Ctrl+Enter */
+  hint?: string
+  /** 分隔线：为 true 时其余字段忽略 */
+  separator?: boolean
+  action?: () => void
 }
+</script>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import PopMenu from '../../../shared/ui/PopMenu.vue'
+import type { MenuItem } from '../../../shared/ui/menu'
+import { ICONS } from './icons'
 
 const props = defineProps<{
-  x: number
+  /** 光标位置：右键菜单用这个 */
+  x?: number
   y: number
+  /** 触发按钮的右边缘：菜单右缘对齐它，别再用「rect.right - 176」猜宽度 */
+  anchorRight?: number
   items: ContextMenuItem[]
 }>()
 
 const emit = defineEmits<{ close: [] }>()
 
-const MENU_W = 200
-const ITEM_H = 34
+const mapped = computed<MenuItem[]>(() =>
+  props.items.map((item) =>
+    item.separator
+      ? { key: item.key, separator: true }
+      : {
+          key: item.key,
+          label: item.label ?? '',
+          // AppIcon 每个名字可能是多条 subpath，合成一段 d 交给 PopMenu 画
+          icon: item.icon ? ICONS[item.icon].join(' ') : undefined,
+          hint: item.hint,
+          danger: item.danger
+        }
+  )
+)
 
-function run(item: ContextMenuItem): void {
-  item.action()
-  emit('close')
-}
-
-function menuStyle(): CSSProperties {
-  return {
-    left: `${Math.min(props.x, window.innerWidth - MENU_W - 8)}px`,
-    top: `${Math.min(props.y, window.innerHeight - props.items.length * ITEM_H - 24)}px`
-  }
+function onPick(key: string): void {
+  props.items.find((item) => item.key === key)?.action?.()
 }
 </script>
 
 <template>
-  <div class="ctx-menu" :style="menuStyle()">
-    <button
-      v-for="item in items"
-      :key="item.key"
-      class="ctx-item"
-      :class="{ danger: item.danger }"
-      @click="run(item)"
-    >
-      <AppIcon v-if="item.icon" :name="item.icon" :size="15" />
-      <span class="ctx-label">{{ item.label }}</span>
-    </button>
-  </div>
+  <PopMenu
+    :x="props.x ?? 0"
+    :y="props.y"
+    :anchor-right="props.anchorRight"
+    :items="mapped"
+    managed
+    @pick="onPick"
+    @close="emit('close')"
+  />
 </template>
-
-<style scoped>
-.ctx-menu {
-  position: fixed;
-  width: 200px;
-  padding: 5px;
-  background: #fff;
-  border: 1px solid rgba(0, 0, 0, 0.08);
-  border-radius: 12px;
-  box-shadow: 0 10px 36px rgba(0, 0, 0, 0.16);
-  display: flex;
-  flex-direction: column;
-}
-
-.ctx-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  height: 30px;
-  padding: 0 10px;
-  border-radius: 8px;
-  font-size: 13px;
-  color: #1f2329;
-  text-align: left;
-}
-
-.ctx-item:hover {
-  background: #f2f3f5;
-}
-
-.ctx-item.danger {
-  color: #d5304f;
-}
-
-.ctx-item.danger:hover {
-  background: #fdecef;
-}
-
-.ctx-item svg {
-  flex: none;
-  color: #646a73;
-}
-
-.ctx-item.danger svg {
-  color: inherit;
-}
-
-.ctx-label {
-  flex: 1;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-</style>

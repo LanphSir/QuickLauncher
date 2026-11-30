@@ -347,7 +347,10 @@ export function detachPlugin(id: string, payload?: PluginOpenPayload): { ok: boo
   }
 
   const saved = getConfig().windowStates?.[id]
-  const rect: WindowRect = saved ?? { width: 860, height: 640 }
+  // 首次分离时用插件声明里的建议尺寸（manifest.window），没有就退回默认值。
+  // 用户拉过窗口后 windowStates 里有记录，以用户的为准。
+  const hint = rec.manifest.window
+  const rect: WindowRect = saved ?? { width: hint?.width ?? 860, height: hint?.height ?? 640 }
   const area = screen.getDisplayMatching({
     x: rect.x ?? 0,
     y: rect.y ?? 0,
@@ -452,6 +455,25 @@ export function warmPluginContents(rec: PluginRecord): Electron.WebContents | nu
 /** 当前在面板里打开的插件 id（分离到独立窗口的不算） */
 export function getActivePluginId(): string | null {
   return activeId
+}
+
+/**
+ * 回收一个「用户没在看」的插件视图（v0.6.3，工具宿主用）。
+ *
+ * 工具调用会把插件页拉起来（甚至用户从没打开过它），用完不能一直占着渲染进程。
+ * 判据三个都不满足才回收：
+ * - 面板里正开着它（activeId）；
+ * - 已分离到独立窗口（用户看得见）；
+ * - 页面自认为可见（visible，分离窗口最小化以外的正常展示态）。
+ *
+ * 返回 true 表示真的销毁了；false 表示它正被使用，调用方下次再试。
+ */
+export function releaseIdlePluginView(id: string): boolean {
+  const entry = viewCache.get(id)
+  if (!entry) return false
+  if (activeId === id || entry.host || entry.visible) return false
+  destroyPlugin(id)
+  return true
 }
 
 /** 把当前插件页分离为独立窗口（面板外框随即收起、回到主页尺寸） */

@@ -16,10 +16,15 @@
 - **关键词通配/正则匹配**：`*`/`?` 通配与 `re:` 正则，让任意英文输入命中翻译类应用
 - **内置应用自设计**：web 技术开发的插件（每插件独立渲染进程，互不干扰）
 - **外部程序集成**：一个 manifest 即可把任意 exe / 文件夹 / 网址接入面板；启动命令可在面板中改
-- **分组设置的侧栏**：快捷键 / 面板 / 应用 / 关于分开，找一项不用一路滚
+- **内置 AI 助手**：自带对话应用，接任意 OpenAI 兼容端点（DeepSeek / 通义 / Kimi / OpenAI / 本机 Ollama），流式输出、可随时停止、多会话；**文件可直接拖进来**（文本/代码/日志/PDF/docx/图片），超长对话自动按 token 预算裁剪并压缩成摘要；密钥由系统加密存在本机，插件页拿不到明文
+- **分组设置的侧栏**：快捷键 / 面板 / AI / 应用 / 关于分开，找一项不用一路滚
 - **自定义外部应用**（设置 → 外部应用）：不用写 manifest，填个命令或从开始菜单/桌面一键导入即可接入；图标自动从程序或网站提取，也能自己选图
-- **右键应用**：详情（权限/目录/命令）、编辑启动命令、清除插件数据
-- **插件权限模型**：storage / clipboard / notify / shell / docs / search / net 按需声明，网关逐调用校验；`net` 还有 manifest `hosts` 域白名单
+- **右键应用**：详情（权限/目录/命令）、编辑启动命令、清除插件数据、**用 AI 询问**（把该应用的信息作为上下文带进 AI）
+- **插件权限模型**：storage / clipboard / notify / shell / docs / search / net / ai 按需声明，网关逐调用校验；`net` 还有 manifest `hosts` 域白名单；模型调用通道仅内置插件可调（`internalOnly`），第三方插件不能偷偷花额度
+- **插件可被 AI 调用**：插件声明 `ai/tools.json`（工具 + JSON Schema 参数 + 风险等级）与 `ai/SKILL.md`（用法说明，按需读取）后，工具可交给 AI 使用；**默认全部关闭**，在 设置 → AI → AI 工具 里按插件授权，撤销立即生效；支持的插件图标右上角有 AI 徽标
+- **工具调用真有闸门**：模型发起的每次调用都走同一条流水——参数按 schema 校验、`read` 放行、`write` 每次确认（可记住）、`dangerous` 每次都问且不可记住；确认框可 Esc 拒绝、60 秒不点按拒绝；任何失败（未就绪 / 超时 / 插件报错 / 用户拒绝）都以错误结果回给模型，不留白屏；一轮最多 4 个工具轮次、8 次调用；每次调用（含被拒）都记进 `userData/ai/audit.jsonl`，有据可查
+- **7 个内置工具**：搜索应用与插件、打开应用、读写剪贴板、搜文档库、读文档、读插件技能说明——不装任何插件也能"读剪贴板里的地址 → 打开翻译应用"
+- **接 MCP server**：插件声明 `ai/mcp.json` 即可把现成的 MCP 能力接进对话（文件系统、数据库、GitHub…）。**默认一条命令都不执行**：你得在 设置 → AI → MCP 服务 里看清完整 argv 再点允许；允许绑定到命令指纹，插件改了任何参数都要重新确认；命令不经 shell、进程崩溃 3 次自动停用、退出时连同子进程一起收掉
 - 插件数据按插件 id 强制隔离；单个插件崩溃不影响主面板与其他插件
 - 插件可接收面板搜索词（`appapi.onQuery`），实现"输入即动作"
 - **本地手册库**：内置 TypeScript / Linux 命令中文手册，可按需启用/停用、全文搜索；支持导入自己的 Markdown 文档
@@ -29,10 +34,11 @@
 | 插件 | 演示能力 |
 |---|---|
 | 剪贴板历史 | storage + clipboard + notify，轮询监听剪贴板 |
-| 计算器 | 纯 UI 插件 + 键盘操作（自写表达式解析器，不用 eval） |
+| 计算器 | 纯 UI 插件 + 键盘操作（自写表达式解析器，不用 eval）；声明 `calculate` 工具，可被 AI 调用做精确算术 |
 | 快速翻译 | webview 内嵌官方翻译页（Google/DeepL/必应/百度）+ 自定义翻译源 + `re:` 正则命中英文输入 |
 | 程序员手册 | 构建期打包的手册包（`manual.json`）+ 启用开关 + 全文搜索 + `appapi.docs` 自定义文档导入 |
 | 记事本 | external 型：manifest 直接集成 Windows 记事本 |
+| AI 助手 | 内置 AI 对话：流式回答、多会话、模型切换、停止、附件（文件/图片）、面板条目上下文；密钥只在主进程（`ai` 权限 + `internalOnly` 通道） |
 
 ## 安装第三方插件
 
@@ -68,8 +74,8 @@ pnpm dev        # 构建内置插件并启动开发模式
 - [功能开发记录](docs/DEVLOG.md) — 每个迭代做了什么、为什么、验证到什么程度
 - [迭代路线](docs/ROADMAP.md) — 版本规划与验收标准
 - [AI 开发规范](CLAUDE.md) — AI 协作守则：架构铁律、代码规范、已知坑
-- 插件开发 Skill（AI 用）：`.zcode/skills/quicklauncher-plugin-dev/`，含脚手架脚本：
-  `node .zcode/skills/quicklauncher-plugin-dev/scripts/scaffold.mjs <目录名> --name "显示名"`
+- 插件开发 Skill（AI 用）：`skills/quicklauncher-plugin-dev/`，含脚手架脚本：
+  `node skills/quicklauncher-plugin-dev/scripts/scaffold.mjs <目录名> --name "显示名" [--ai]`
 
 ## 目录结构
 
@@ -80,7 +86,7 @@ src/renderer/    主面板 UI（Vue3 + Pinia + Naive UI）
 plugins/         内置插件（workspace 子包，独立构建）
 scripts/         图标生成 / 打包插件收集 / 冒烟测试
 docs/            架构、开发记录、路线图、插件开发指南
-.zcode/skills/   插件开发 skill（AI 助手用）
+skills/          插件开发 skill（AI 助手用，含脚手架脚本）
 ```
 
 ## 后续路线

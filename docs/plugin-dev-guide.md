@@ -24,7 +24,10 @@ my-plugin/
   "permissions": ["storage", "notify"],
   "hosts": ["api.example.com"],     // 仅 net 权限需要：可访问的域白名单
   "features": ["inline"],           // 可选：参与面板内联结果（v0.4.7 起，见对应章节）
-  "hotkey": "Alt+Shift+V"           // 可选：建议启动键（v0.4.12 起，仅作设置页提示）
+  "hotkey": "Alt+Shift+V",          // 可选：建议启动键（v0.4.12 起，仅作设置页提示）
+  "apiVersion": 2,                  // 可选：声明认识 v0.6 的新字段（缺省按 1）
+  "window": { "width": 1040, "height": 740 },           // 可选：插件页建议尺寸
+  "ai": { "tools": "ai/tools.json", "skill": "ai/SKILL.md" }  // 可选：AI 能力（v0.6.2 起）
 }
 ```
 
@@ -194,6 +197,61 @@ onUnmounted(stop)                               // 页面真被销毁时也停
 - **关键控件别贴内容区最边缘**：留白那一圈是缩放热区的作用带，贴边的按钮容易被拖拽/缩放手势抢走点击。
 - 布局用 `height: 100%` / `100vh` 即可，进插件时面板会自动伸展到适合阅读的尺寸，退出时还原主页尺寸。
 
+### 界面基线：两份 CSS + 两个共享组件（v0.6.6 起）
+
+插件页和主面板是**同一块面板里的两块**。以前每个插件都自带一份 reset、一份按钮样式和一套
+自己的色值（翻译插件甚至是天蓝色），凑在同一个面板里就是"几个产品拼起来的"。现在基线只有一份：
+
+```ts
+// src/main.ts —— 顺序不能反：先令牌与 reset，再公共骨架
+import '../../../src/shared/theme.css'      // 值：颜色 / 圆角 / 阴影 / reset / 滚动条
+import '../../../src/shared/plugin-ui.css'  // 形：页头 / 按钮 / 输入 / 列表 / 空态 / 对话框
+```
+
+`plugin-ui.css` 提供的类（都用令牌，不需要再写颜色）：
+
+| 类 | 用途 |
+|---|---|
+| `.pl-page`（`.flush`） | 满高三段式页面容器；需要贴边布局（整块 webview）时用 `.pl-page.flush` |
+| `.pl-head` / `.pl-title` / `.pl-title-sub` | 页头与居中标题 |
+| `.pl-btn`（`.primary` / `.danger`） | 文字按钮，30px 高 |
+| `.pl-icon-btn` / `.pl-dots` | 28×28 图标按钮与 `···` 字形 |
+| `.pl-input` / `.pl-search` | 输入框（`.mono` 等宽）与页头搜索框 |
+| `.pl-list` / `.pl-row`（`.tile` / `.active`） | 可滚列表与行；卡片式行加 `.tile`，行内 `···` 默认隐形、hover/选中才出 |
+| `.pl-empty` / `.pl-tip` / `.pl-hint` | 空态、底部快捷键提示、段落说明 |
+| `.pl-mask` / `.pl-dialog` / `.pl-actions` | 表单类弹窗的遮罩、卡片与按钮行 |
+| `.pl-selectable` | 把 `body` 的"整页不可选中"在正文/代码区打开 |
+
+浮层组件（`···` 菜单与确认框）在 `src/shared/ui/`，直接 import 用，**不要再复制一份**：
+
+```ts
+import PopMenu from '../../../src/shared/ui/PopMenu.vue'
+import ConfirmDialog from '../../../src/shared/ui/ConfirmDialog.vue'
+import { MENU_W, type MenuItem } from '../../../src/shared/ui/menu'
+```
+
+- `PopMenu` 接 `x` / `y` / `items`，`items` 每项是 `{ key, label?, icon?, hint?, danger?, disabled?, separator? }`；
+  `icon` 写 `MENU_ICONS` 里的名字（`'delete'` / `'rename'` …），`separator: true` 出一条分隔线。
+  自带贴边翻转（量真实尺寸）、Esc（捕获阶段，不会连带退出插件）、点外面关闭、上下键切换焦点、滚动即关。
+- `ConfirmDialog` 接 `title` / `message` / `hint?` / `confirmLabel?` / `danger`；**默认焦点在取消**。
+- 宿主用的是**同一份组件**（v0.6.9 起），只是多传 `managed`：不 Teleport、不画遮罩、
+  Esc 与外部点击交给 `OverlayHost`。插件侧不要传这个开关，也不要自己再造一份。
+
+```vue
+<!-- 行内 ··· + 右键，同一套菜单 -->
+<li class="pl-row tile" @contextmenu.prevent="openMenu(item, $event)">
+  <span class="pl-row-main">{{ item.text }}</span>
+  <button class="pl-icon-btn" @click.stop="openMenu(item, $event)"><span class="pl-dots">···</span></button>
+</li>
+
+<PopMenu v-if="menu" :x="menu.x" :y="menu.y" :items="items" @pick="onPick" @close="menu = null" />
+<ConfirmDialog v-if="confirm" :title="confirm.title" :message="confirm.message" danger
+  @confirm="run" @cancel="confirm = null" />
+```
+
+**破坏性操作不要放在按钮行**：删除/清空/卸载一律进 `···` 或右键菜单，并过一遍 `ConfirmDialog`。
+参考 `plugins/clipboard/`（行删除 + 清空）、`plugins/translator/`（引擎删除）、`plugins/handbook/`（文档删除）。
+
 ## 权限一览
 
 | 权限 | 控制的 API |
@@ -205,6 +263,7 @@ onUnmounted(stop)                               // 页面真被销毁时也停
 | `docs` | `appapi.docs.*`（插件自己的文档库目录，路径不出主进程） |
 | `search` | `appapi.search.*`（把插件内的条目注册给主面板搜索，v0.4.2 起） |
 | `net` | `appapi.net.request`（v0.4.6 起；**还要在 manifest `hosts` 里声明可访问的域**） |
+| `ai` | 允许被 AI 调用：声明 `ai/tools.json` 后，工具可被模型调用；还要用户在 设置 → AI → AI 工具 里授权（v0.6.2 起）。声明 `ai/mcp.json` 时要额外逐条批准其中的命令（v0.6.4 起）。对话通道 `appapi.ai.*` 仍是 `internalOnly`，只给内置 AI 插件 |
 | `webview` | 在插件页使用 `<webview>` 嵌入第三方网页（v0.2.1 起） |
 
 `window.hide` / `exit` / `info` / `onQuery` / `onShow` / `onHide` / `onDestroy` 不需要权限。
@@ -224,6 +283,225 @@ vue({ compilerOptions: { isCustomElement: (tag) => tag === 'webview' } })
 ```
 
 参考 `plugins/translator/`（多翻译引擎 + `{q}` URL 模板 + 懒创建 webview 保留状态）。
+
+## 让 AI 能用你的插件（v0.6.2 起声明，v0.6.3 起可被调用）
+
+插件可以把自己的能力声明成「工具」，让内置 AI 助手在对话里调用；也可以写一份
+`SKILL.md` 教模型「什么时候该用、怎么用」。两者都是可选的，插件不声明照样能跑。
+
+完整链路是：模型发 `tool_calls` → 主进程校验参数与风险 → 必要时弹确认框 →
+插件页 `onToolCall` 执行 → 回执折成 `tool-result` 交回模型 → 模型继续说话或再调工具。
+一轮对话最多 4 个工具轮次、8 次调用，超了就停并告诉模型「预算用尽」。
+
+> 声明了工具但没写 `onToolCall` 也不会崩：主进程等到超时后按失败回给模型
+> （`工具超时（Ns）`），模型会换个办法回答。所以可以先写声明、后补实现。
+
+不过 `risk` 一定要填对——它决定用户会不会被打扰，见下面的对照表。
+
+### 目录结构
+
+```
+my-plugin/
+├─ plugin.json
+└─ ai/
+   ├─ tools.json    工具声明（模型能调用什么）
+   ├─ mcp.json      MCP server 声明（要执行的命令，可选）
+   └─ SKILL.md      技能说明（怎么用，按需读取）
+```
+
+`plugin.json` 里写清两件事：**路径**与**权限**。
+
+```jsonc
+{
+  "apiVersion": 2,
+  "permissions": ["ai"],                                   // 缺这行 = 拒绝执行
+  "ai": { "tools": "ai/tools.json", "skill": "ai/SKILL.md", "mcp": "ai/mcp.json" }
+}
+```
+
+- 三个路径（`tools` / `skill` / `mcp`）都必须是**插件目录内的相对路径**且文件存在。
+  写 `../`、绝对路径、URL 会被拒——它会把「插件自带文件」变成「机器上任意文件」。
+- 缺一个或写错一个只丢那一项能力，插件本身照常加载。设置页会显示具体原因。
+- `external` 型插件不支持 `ai`（没有页面能接收工具调用，发下去也只会超时）。
+
+### `ai/tools.json`
+
+```json
+{
+  "version": 1,
+  "tools": [
+    {
+      "name": "calculate",
+      "title": "计算表达式",
+      "description": "计算四则运算表达式并返回精确结果。用户问「等于多少」时用，不要心算。",
+      "risk": "read",
+      "timeoutMs": 5000,
+      "parameters": {
+        "type": "object",
+        "properties": { "expression": { "type": "string" } },
+        "required": ["expression"]
+      }
+    }
+  ]
+}
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `name` | 是 | 插件内唯一。小写字母开头，只含 `a-z0-9_`，≤48 字符 |
+| `description` | 是 | **模型靠它决定要不要调用**。写清场景与返回什么，别写「执行操作」这种空话 |
+| `title` | 否 | 界面显示名，缺省用 `name` |
+| `risk` | 否 | `read` / `write` / `dangerous`，缺省按 `write`（需确认）——漏写时宁可多问一次 |
+| `timeoutMs` | 否 | 单次调用超时，夹取到 1000–60000，缺省 8000 |
+| `parameters` | 否 | JSON Schema（用 ajv 校验模型给的参数）。缺省为无参数 |
+
+`risk` 的含义（v0.6.3 起生效）：
+
+| 值 | 行为 | 典型场景 |
+|---|---|---|
+| `read` | 自动放行 | 计算、翻译、查天气、读剪贴板内容 |
+| `write` | 每次确认（可记住） | 写文件、发请求、改用户数据 |
+| `dangerous` | 每次确认，**不可记住** | 执行命令、删文件、发消息 |
+
+模型看到的名字是 `plugin:<插件 id>:<name>`（如 `plugin:com.launcher.calculator:calculate`），
+不会和其他插件的同名工具打架；执行时主进程按它反查插件，不接受模型自己拼的名字。
+
+**一份 tools.json 里坏一项只丢一项**：某个工具名不合法、缺 description、schema 编译不过，
+只丢那个工具，其余照常可用，设置页会把原因列出来。
+
+### 接住调用：`appapi.ai.onToolCall`
+
+只是声明工具还不够，插件页要注册一个回调来执行它。签名是同步或 `async` 都行，
+**返回值就是回给模型的 `result`**：
+
+```ts
+window.appapi.ai.onToolCall((call) => {
+  // call.name 是插件内短名（tools.json 里的 name），不是全局名
+  // call.args 已经过 parameters 的 schema 校验，可以直接用
+  if (call.name !== 'calculate') return { ok: false, error: `没有这个工具：${call.name}` }
+
+  const expression = String(call.args.expression ?? '').trim()
+  if (!expression) return { ok: false, error: 'expression 不能为空' }
+
+  try {
+    return `计算结果：${evaluate(expression)}`   // 字符串 → 原样进上下文
+  } catch (err) {
+    return { ok: false, error: `算不出来：${(err as Error).message}` }
+  }
+})
+```
+
+约定与坑：
+
+- **返回字符串最省事**，模型直接读。返回对象会被 `JSON.stringify`，可读性差，不适合给模型看。
+- **失败不要 throw 到外面**：返回 `{ ok: false, error }` 或直接 throw 都可以，主进程都会折成
+  `执行失败：…` 回给模型；throw 的好处是自己不用包一层，坏处是拿不到自定义措辞。
+- **结果会被截断**：单条结果超过 4000 字截断（`MAX_TOOL_RESULT_CHARS`），preload 侧先按
+  16000 字截一次防止把内存打爆。要返回大段内容，自己在插件里先摘要。
+- **不要在回调里等用户操作**：超时（`timeoutMs`，默认 8 秒）到了主进程直接放弃这次调用。
+  需要用户确认的场景，应该把 `risk` 标成 `write`/`dangerous`，由主进程弹确认框，
+  而不是插件自己再弹一个。
+- **页面没起来就收不到**：工具调用发给插件页，所以插件页必须先加载完。宿主会自动
+  预热（懒建一次，空闲 60 秒回收，崩溃了下次调用重建），插件不用自己常驻。
+- **`callId` 不用管**：回执由 preload 自动带上并对齐，插件只要返回值。
+
+### 危险工具的用户确认流程
+
+`write` / `dangerous` 的工具，主进程会先在 AI 面板里弹一张确认卡片：
+
+```ts
+window.appapi.ai.confirmTool(requestId, allow, remember?)   // 插件一般不用自己调
+```
+
+- 卡片默认焦点在**拒绝**，Esc 等同拒绝；`dangerous` 没有「本次会话不再询问」的勾选。
+- 60 秒不点按拒绝处理（`TOOL_CONFIRM_TIMEOUT_MS`），模型收到的是「用户未确认」。
+- 用户勾了「本次会话不再询问」后，同一工具在本会话内直接放行——`dangerous` 除外。
+- 所有调用（含被拒、超时、失败）都写进 `userData/ai/audit.jsonl`，用户可查。
+
+这条流程只走主进程，插件无法绕过，也无法伪造「已确认」。
+
+### 接一个现成的 MCP server（v0.6.4 起）
+
+如果能力已经有现成的 MCP server（社区里文件系统、数据库、GitHub、浏览器都有），
+不用自己写工具，声明一条命令就行：
+
+```json
+{
+  "servers": [
+    {
+      "name": "filesystem",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/notes"],
+      "env": { "LOG_LEVEL": "error" },
+      "timeoutMs": 30000
+    }
+  ]
+}
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `name` | 是 | 插件内唯一，小写字母开头，只含 `a-z0-9_-`，≤32。会出现在工具名里 |
+| `command` | 是 | 可执行文件。**不经 shell**，所以不能写 `npx pkg && rm -rf /` 这种 |
+| `args` | 否 | 字符串数组，≤32 项，单项 ≤512 字符 |
+| `env` | 否 | 追加到当前环境变量上（不是替换），≤32 项。值里可以放 token，界面只显示键名 |
+| `cwd` | 否 | 工作目录，必须是**插件目录内的相对路径**；`..` 与绝对路径会被拒 |
+| `timeoutMs` | 否 | 单次 `tools/call` 超时，缺省 30 秒，夹在 1–120 秒 |
+
+声明之后会发生什么：
+
+1. **默认一条都不执行**。用户在 设置 → AI → MCP 服务 里看到完整命令行，逐条点「允许」。
+2. **允许绑定到命令本身**：把你声明的 `command+args+env+cwd` 算成一个指纹存下来。
+   你以后改了任何一个字符，状态就回到「命令已改，需重新确认」，用户要再点一次。
+   这不是刁难——插件升级时悄悄往命令里塞参数，正是最容易被滥用的地方。
+3. 允许的瞬间建连、`tools/list` 拿工具清单；工具名在模型那边是
+   `mcp:<插件 id>:<server 名>:<工具名>`，与别的插件不会撞。
+4. 风险等级**由 server 自己声明**：`annotations.destructiveHint` → 每次确认（不可记住）、
+   `readOnlyHint` → 自动放行、都没有 → 每次确认（可记住）。所以给工具写对注解，
+   用户体验会好很多。
+5. 进程崩了（退出/被杀/OOM）：那一次调用以错误回给模型，下一轮对话照常；连续 3 次失败
+   就本会话停用，避免每次提问都重启一遍。
+
+已知限制，写在前头省得踩：
+
+- **只支持 stdio**，http 传输没做。
+- 只实现 `tools/*`：`resources`、`prompts`、`sampling`、`roots` 都不支持。
+- `npx -y` 第一次要下载依赖，可能超过 20 秒建连预算（表现是第一次对话里工具不在，
+  过一会儿再问就有了）。要求稳就把依赖提前装好，直接写 `node`/`uvx` 指向本地可执行文件。
+- 返回内容只取文本：图片、二进制、音频会被标成「已省略」。
+
+### `ai/SKILL.md`
+
+```markdown
+---
+name: 翻译
+description: 中英互译与术语对照；用户提到翻译、英文、多语言时使用
+---
+
+# 用法
+
+（这里写详细规则、示例、注意事项）
+```
+
+- front-matter 只解析 `name` / `description` 这一层，不引 YAML 解析器。
+- 没有 front-matter 时，用第一个一二级标题当 `name`、首个非空段落当 `description`。
+- **只有 `name` + `description` 会进上下文**，正文等模型需要时再按需读取（`load_skill`）。
+  这样十几个插件都声明技能也只占几百 token，而不是几千上万。
+
+### 授权与可见性
+
+- 工具**默认全部关闭**。用户在 设置 → AI → AI 工具 里按插件打开开关，才有工具下发给模型。
+- 撤销授权是立即生效的（每次下发都现算，不缓存授权结果）。
+- 授权的插件，其工具数量会体现在面板图标右上角的 AI 徽标上（悬浮看说明）；
+  未授权时徽标仍显示，但说明里会写「未授权给 AI」——徽标表达的是「这个插件支持 AI」，
+  不是「已经在用」。
+- 插件被停用时，工具一并不下发。
+
+### 调试
+
+- 设置 → AI → AI 工具 里能看到：识别到几个工具、每个的风险等级、技能说明的一句话、
+  以及所有被丢掉项的原因。
+- 改完 `tools.json` / `SKILL.md` 不用重启：读取按文件 mtime 失效，改完刷新设置页即可（v0.6.2 起）。
 
 ## 搜索贡献：让插件里的内容被主面板直接搜到（v0.4.2 起）
 
@@ -381,6 +659,9 @@ appapi.onInlineQuery(async ({ seq, query }) => {
 - `vite.config.ts` 里 `base: './'`（插件页用相对路径加载资源，dev server 与打包后都能跑）
 - manifest 和图标放 `public/`，构建后自动进入 `dist/`
 - 构建产物 `dist/plugin.json` 会被扫描器识别
+- 入口按顺序 import `../../../src/shared/theme.css` 与 `plugin-ui.css`（跨目录引用在这套
+  vite 配置里可行，五个内置插件都是这么做的），页面结构与按钮直接从公共层取
+- 浮层（`···` 菜单、确认框）用 `src/shared/ui/` 里的共享组件，不要自己复制一份
 
 ## 调试建议
 

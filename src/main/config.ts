@@ -38,6 +38,21 @@ export interface AppConfig {
   windowStates?: Record<string, WindowRect>
   /** 面板失焦后的行为（浮层打开期间一律不收起，与该项无关） */
   blurBehavior: BlurBehavior
+  /**
+   * 允许 AI 调用工具（以及读取技能文档）的插件 id。
+   *
+   * 默认空 = 一个都不授权：工具能读到剪贴板、能改用户数据，
+   * 这种能力必须由用户主动打开，不能因为「插件声明了」就默认信任。
+   */
+  aiToolGrants: string[]
+  /**
+   * 用户对 MCP server 命令的授权记录，key 为 `<插件 id>::<server 名>`。
+   *
+   * 存的是**命令指纹**而不是布尔：插件改了 `command`/`args`/`env`/`cwd` 之后
+   * 指纹对不上，就必须重新问一次。只存 true/false 等于「允许这个插件以后
+   * 执行任何命令」，那是把确认做成摆设。
+   */
+  aiMcpApprovals: Record<string, { fp: string; allow: boolean }>
 }
 
 /**
@@ -56,7 +71,9 @@ const DEFAULTS: AppConfig = {
   pluginOverrides: {},
   pluginHotkeys: {},
   windowStates: {},
-  blurBehavior: 'delay'
+  blurBehavior: 'delay',
+  aiToolGrants: [],
+  aiMcpApprovals: {}
 }
 
 let config: AppConfig = { ...DEFAULTS }
@@ -72,6 +89,21 @@ export function loadConfig(): AppConfig {
       config = { ...DEFAULTS, ...raw }
       // 手改配置/旧版本升级都可能留下脏值（null、数组、空串），这里一次性洗掉
       config.pluginHotkeys = sanitizeHotkeyMap(config.pluginHotkeys)
+      config.aiToolGrants = Array.isArray(config.aiToolGrants)
+        ? config.aiToolGrants.filter((id): id is string => typeof id === 'string' && Boolean(id))
+        : []
+      // MCP 授权：手改配置进来可能是 null/数组/缺 fp，洗成「一条都不信」更安全——
+      // 脏掉的那条会退回待确认，用户再点一次，代价远小于默认放行
+      const rawApprovals = config.aiMcpApprovals
+      config.aiMcpApprovals = {}
+      if (rawApprovals && typeof rawApprovals === 'object' && !Array.isArray(rawApprovals)) {
+        for (const [key, value] of Object.entries(rawApprovals)) {
+          if (!value || typeof value !== 'object') continue
+          const record = value as { fp?: unknown; allow?: unknown }
+          if (typeof record.fp !== 'string' || !record.fp) continue
+          config.aiMcpApprovals[key] = { fp: record.fp, allow: record.allow === true }
+        }
+      }
     }
   } catch (err) {
     console.error('[config] 读取失败，使用默认配置', err)
